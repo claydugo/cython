@@ -60,9 +60,12 @@ class AutoTestDictTransform(ScopeTrackingTransform):
         return node
 
     def visit_LambdaNode(self, node):
-        # PEP 695 generic functions are lambda nodes
-        if node.def_node.is_generic_function:
-            self.visit_FuncDefNode(node.def_node)
+        # PEP 695 annotation scopes and generic functions are lambda nodes
+        def_node = node.def_node
+        if def_node.is_annotation_scope:
+            self.visitchildren(def_node)
+        elif def_node.is_generic_function:
+            self.visit_FuncDefNode(def_node)
         return node
 
     def visit_FuncDefNode(self, node):
