@@ -4819,7 +4819,7 @@ def p_type_params(s: PyrexScanner):
         elif s.sy == '*':
             is_star = True
             s.next()
-        pos = s.position()
+        param_pos = s.position()
         name = p_ident(s)
         annotation = None
         default_value = None
@@ -4837,7 +4837,7 @@ def p_type_params(s: PyrexScanner):
             else:
                 default_value = p_test(s)
         param = Nodes.TypeParameterNode(
-            pos,
+            param_pos,
             name=name, annotation=annotation, default_value=default_value,
             is_star=is_star, is_starstar=is_starstar
         )
