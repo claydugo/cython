@@ -636,6 +636,13 @@ def int_literals():
     print(cython.typeof(10000000000000UL))
 
 
+def starred_annotation(*args: *Ts):
+    """
+    >>> print(starred_annotation.__annotations__['args'])
+    *Ts
+    """
+
+
 def annotation_syntax(a: "test new test", b : "other" = 2, *args: "ARGS", **kwargs: "KWARGS") -> "ret":
     """
     >>> annotation_syntax(1)
