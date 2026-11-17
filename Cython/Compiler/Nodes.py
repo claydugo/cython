@@ -3227,6 +3227,8 @@ class DefNode(FuncDefNode):
     #
     # decorator_indirection IndirectionNode Used to remove __Pyx_Method_ClassMethod for fused functions
     #
+    # private_names_class   string     Class name used to mangle 'private_names' (generic classes only)
+    # private_names         [string]   The private type parameter names of a generic class
     # is_generic_function   boolean    A PEP 695 generic function, which is an expression that does not bind its name
 
     child_attrs = ["args", "star_arg", "starstar_arg", "body", "decorators", "return_type_annotation", "type_params"]
@@ -3249,6 +3251,8 @@ class DefNode(FuncDefNode):
     defaults_struct = None  # Dynamic kwrds structure name
     doc = None
     type_params = None
+    private_names_class = None
+    private_names = ()
     is_generic_function = False
 
     fused_py_func = False
@@ -3279,6 +3283,8 @@ class DefNode(FuncDefNode):
 
     def as_cfunction(self, cfunc=None, scope=None, overridable=True, returns=None, except_val=None, has_explicit_exc_clause=False,
                      modifiers=None, nogil=False, with_gil=False):
+        if self.type_params is not None:
+            error(self.type_params.pos, "Type parameters are not allowed on cdef or cpdef functions")
         if self.star_arg:
             error(self.star_arg.pos, "cdef function cannot have star argument")
         if self.starstar_arg:
@@ -3404,6 +3410,9 @@ class DefNode(FuncDefNode):
         if self.is_annotation_scope:
             self.local_scope.is_annotation_scope = True
             self.local_scope.qualified_name = env.qualified_name
+            if self.private_names_class is not None:
+                self.local_scope.private_names_class = self.private_names_class
+                self.local_scope.private_names = self.private_names
 
         self.py_wrapper = DefNodeWrapper(
             self.pos,
@@ -5274,6 +5283,9 @@ class PyClassDefNode(ClassDefNode):
         self.decorators = decorators
         self.bases = bases
         self.type_params = type_params
+        if type_params is not None:
+            # ExpandTypeParameters adds the 'Generic[...]' base, which needs the Python 3 class creation.
+            force_py3_semantics = True
         from . import ExprNodes
         if self.doc and Options.docstrings:
             doc = embed_position(self.pos, self.doc)
@@ -5343,7 +5355,9 @@ class PyClassDefNode(ClassDefNode):
         """
         Return this node as if it were declared as an extension class
         """
-        if self.is_py3_style_class:
+        if self.type_params is not None:
+            error(self.type_params.pos, "Type parameters are not allowed on extension types")
+        elif self.is_py3_style_class:
             error(self.classobj.pos, "Python3 style class could not be represented as C class")
             return
 
@@ -11399,9 +11413,6 @@ class CnameDecoratorNode(StatNode):
 class TypeParameterNode(Node):
     """
     A PEP-695 type parameter.
-
-    Currently we don't do anything with these and so this
-    node is only a placeholder to have something to construct.
     """
     is_star: cython.bint
     is_starstar: cython.bint
@@ -11415,10 +11426,6 @@ class TypeParameterNode(Node):
 class TypeParameterListNode(Node):
     """
     A list of PEP695 type parameters
-
-    This only makes sense as a separate node because it's a convenient
-    unit to drop all at once.  In a future where we handle these it's
-    probably easiest just to use a regular list.
     """
     params: list[TypeParameterNode]
 
@@ -11428,9 +11435,6 @@ class TypeParameterListNode(Node):
 class TypeAliasNode(Node):
     """
     A PEP-695 type alias
-
-    Currently we don't do anything with these and so this
-    node is only a placeholder to have something to construct.
     """
     name: str
     # type_params: None | TypeParameterListNode  # commented out for Python 3.9 reasons

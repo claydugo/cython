@@ -508,6 +508,12 @@ VER_DEP_MODULES = {
         'run.test_except_star',
         'run.test_except_star_misc'
     ]),
+    (3,13): (operator.lt, lambda x: x in [
+        # PEP 695 type parameters, with PEP 696 defaults
+        'run.basic_type_params',
+        'run.test_type_aliases',
+        'run.test_type_params',
+    ]),
     (3,12): (operator.ge, lambda x: x in [
         'run.py_unicode_strings',  # Py_UNICODE was removed
         'compile.pylong',  # PyLongObject changed its structure

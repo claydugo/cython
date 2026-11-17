@@ -32,6 +32,15 @@ def c_safe_identifier(cname):
     return cname
 
 
+def mangle_private_name(class_name, name):
+    # a few utilitycode names need to specifically be ignored
+    if name and name.lower().startswith("__pyx_"):
+        return name
+    if name and name.startswith('__') and not name.endswith('__'):
+        name = EncodedString('_%s%s' % (class_name.lstrip('_'), name))
+    return name
+
+
 def punycodify_name(cname, mangle_with=None):
     # if passed the mangle_with should be a byte string
     # modified from  PEP489
@@ -2051,6 +2060,11 @@ class ModuleScope(Scope):
 class LocalScope(Scope):
     is_local_scope = True
 
+    # In the annotation scope of a PEP 695 generic class,
+    # its private type parameter names are mangled with the class name.
+    private_names_class = None
+    private_names = ()
+
     # Does the function have a 'with gil:' block?
     has_with_gil_block = False
 
@@ -2064,6 +2078,11 @@ class LocalScope(Scope):
 
     def mangle(self, prefix, name):
         return punycodify_name(prefix + name)
+
+    def mangle_class_private_name(self, name):
+        if name in self.private_names:
+            return mangle_private_name(self.private_names_class, name)
+        return Scope.mangle_class_private_name(self, name)
 
     def declare_arg(self, name, type, pos):
         # Add an entry for an argument of a function.
@@ -2114,6 +2133,8 @@ class LocalScope(Scope):
             entry = self.lookup(name)
             if entry is None or not entry.from_closure:
                 error(pos, "no binding for nonlocal '%s' found" % name)
+            elif entry.defining_entry.scope.is_annotation_scope:
+                error(pos, "nonlocal binding not allowed for type parameter '%s'" % name)
 
     def _create_inner_entry_for_closure(self, name, entry):
         entry.in_closure = True
@@ -2334,16 +2355,11 @@ class ClassScope(Scope):
     scope_predefined_names = ['__module__', '__qualname__']
 
     def mangle_class_private_name(self, name):
-        # a few utilitycode names need to specifically be ignored
-        if name and name.lower().startswith("__pyx_"):
-            return name
-        if name and name.startswith('__') and not name.endswith('__'):
-            name = EncodedString('_%s%s' % (self.class_name.lstrip('_'), name))
-        return name
+        return mangle_private_name(self.class_name, name)
 
     def __init__(self, name, outer_scope):
-        Scope.__init__(self, name, outer_scope, outer_scope)
         self.class_name = name
+        Scope.__init__(self, name, outer_scope, outer_scope)
         self.doc = None
 
     def lookup(self, name):
@@ -2398,6 +2414,8 @@ class PyClassScope(ClassScope):
             entry = self.lookup(name)
             if entry is None:
                 error(pos, "no binding for nonlocal '%s' found" % name)
+            elif entry.scope.is_local_scope and entry.scope.is_annotation_scope:
+                error(pos, "nonlocal binding not allowed for type parameter '%s'" % name)
             else:
                 # FIXME: this works, but it's unclear if it's the
                 # right thing to do
