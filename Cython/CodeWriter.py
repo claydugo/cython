@@ -620,6 +620,10 @@ class ExpressionWriter(TreeVisitor):
         self.visit(node.operand)
         self.operator_exit()
 
+    def visit_StarredUnpackingNode(self, node):
+        self.put("*")
+        self.visit(node.target)
+
     def visit_BinopNode(self, node):
         op = node.operator
         prec = self.binop_precedence.get(op, 0)
