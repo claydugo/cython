@@ -58,3 +58,59 @@ bad:
     Py_XDECREF(globals);
     return result;
 }
+
+/////////////// NewClassDictCell.proto ///////////////
+
+static PyObject *__Pyx_NewClassDictCell(PyObject *class_namespace); /*proto*/
+
+/////////////// NewClassDictCell ///////////////
+
+// The '__classdictcell__' of a class body (PEP 695).
+static PyObject *__Pyx_NewClassDictCell(PyObject *class_namespace) {
+#if CYTHON_COMPILING_IN_CPYTHON
+    return PyCell_New(class_namespace);
+#else
+    PyObject *types, *cell_type, *cell;
+    types = PyImport_ImportModule("types");
+    if (unlikely(!types)) return NULL;
+    cell_type = PyObject_GetAttrString(types, "CellType");
+    Py_DECREF(types);
+    if (unlikely(!cell_type)) return NULL;
+    cell = PyObject_CallFunctionObjArgs(cell_type, class_namespace, NULL);
+    Py_DECREF(cell_type);
+    return cell;
+#endif
+}
+
+/////////////// LookupClassDictCell.proto ///////////////
+
+static PyObject *__Pyx_LookupClassDictCell(PyObject *cell, PyObject *name); /*proto*/
+
+/////////////// LookupClassDictCell ///////////////
+
+// The cell holds the class namespace while the class body runs, and the dict
+// of the class after type.__new__() replaced it (PEP 695 '__classdictcell__').
+// Returns NULL without an exception if the name is not in it.
+static PyObject *__Pyx_LookupClassDictCell(PyObject *cell, PyObject *name) {
+    PyObject *result, *class_dict = PyObject_GetAttr(cell, PYIDENT("cell_contents"));
+    if (unlikely(!class_dict)) return NULL;
+    result = PyObject_GetItem(class_dict, name);
+    Py_DECREF(class_dict);
+    if (!result && PyErr_ExceptionMatches(PyExc_KeyError)) PyErr_Clear();
+    return result;
+}
+
+/////////////// GetNameInClassDictCell.proto ///////////////
+
+static PyObject *__Pyx_GetNameInClassDictCell(PyObject *cell, PyObject *name); /*proto*/
+
+/////////////// GetNameInClassDictCell ///////////////
+//@requires: LookupClassDictCell
+//@requires: ObjectHandling.c::GetModuleGlobalName
+
+static PyObject *__Pyx_GetNameInClassDictCell(PyObject *cell, PyObject *name) {
+    PyObject *result = __Pyx_LookupClassDictCell(cell, name);
+    if (result || PyErr_Occurred()) return result;
+    __Pyx_GetModuleGlobalNameUncached(result, name);
+    return result;
+}

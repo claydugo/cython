@@ -11528,6 +11528,71 @@ class TypeParametersCodeNode(AtomicExprNode):
         pass
 
 
+class ClassDictNameNode(ExprNode):
+    # A name in an annotation scope inside a class body.
+    # Looks up the class namespace first, then the enclosing
+    # function scopes or the globals and builtins.
+    #
+    # name_node        NameNode or None (after analysis, for a global or builtin name)
+    # class_dict_cell  ExprNode     the '__classdictcell__' of the class
+
+    subexprs = ['class_dict_cell']
+    child_attrs = ['class_dict_cell', 'name_node']
+
+    type = py_object_type
+    is_temp = True
+    lookup_name = None
+
+    def analyse_types(self, env):
+        name = self.name_node.name
+        class_scope = env
+        while not class_scope.is_py_class_scope:
+            class_scope = class_scope.parent_scope
+        class_entry = class_scope.lookup_here(name)
+        if class_entry is not None and class_entry.scope is not class_scope:
+            # 'global' or 'nonlocal' in the class body: the class namespace is not searched
+            if class_entry.scope.is_module_scope:
+                self.name_node.entry = class_entry
+            return self.name_node.analyse_types(env)
+        if class_entry is not None:
+            # bound in the class body: like there, enclosing functions are not searched
+            entry = None
+        else:
+            entry = env.lookup(name)
+        if entry is None or entry.scope.is_module_scope or entry.scope.is_builtin_scope:
+            self.name_node = None
+        else:
+            self.name_node = self.name_node.analyse_types(env).coerce_to_pyobject(env)
+        self.lookup_name = env.mangle_class_private_name(name)
+        self.class_dict_cell = self.class_dict_cell.analyse_types(env)
+        return self
+
+    def generate_result_code(self, code):
+        name = code.intern_identifier(self.lookup_name)
+        cell = self.class_dict_cell.py_result()
+        if self.name_node is None:
+            code.globalstate.use_utility_code(
+                UtilityCode.load_cached("GetNameInClassDictCell", "TypeParameters.c"))
+            code.putln(
+                f"{self.result()} = __Pyx_GetNameInClassDictCell({cell}, {name}); "
+                f"{code.error_goto_if_null(self.result(), self.pos)}")
+            self.generate_gotref(code)
+            return
+        code.globalstate.use_utility_code(
+            UtilityCode.load_cached("LookupClassDictCell", "TypeParameters.c"))
+        code.putln(f"{self.result()} = __Pyx_LookupClassDictCell({cell}, {name});")
+        code.putln(f"if ({self.result()}) {{")
+        self.generate_gotref(code)
+        code.putln("} else {")
+        code.putln(code.error_goto_if("PyErr_Occurred()", self.pos))
+        self.name_node.generate_evaluation_code(code)
+        self.name_node.make_owned_reference(code)
+        code.putln(f"{self.result()} = {self.name_node.result_as(self.ctype())};")
+        self.name_node.generate_post_assignment_code(code)
+        self.name_node.free_temps(code)
+        code.putln("}")
+
+
 class YieldExprNode(ExprNode):
     # Yield expression node
     #

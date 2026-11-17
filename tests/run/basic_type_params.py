@@ -57,3 +57,18 @@ class Counter[T]:
             return self.count
         self.count += 1
         return read(), __class__ is Counter
+
+
+class ClassNamespace:
+    """
+    >>> ClassNamespace.Alias.__value__
+    <class 'int'>
+    >>> ClassNamespace.method.__type_params__[0].__bound__
+    <class 'int'>
+    """
+    type Alias = DefinedLater
+
+    def method[T: DefinedLater](self):
+        pass
+
+    DefinedLater = int
