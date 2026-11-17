@@ -28,6 +28,7 @@ cdef_bool_T227
 datetime_cimport
 datetime_pxd
 datetime_members
+type_params_cdef_names
 run[.]exttype$
 run[.]exttype_gc$
 isinstance

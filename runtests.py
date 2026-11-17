@@ -510,6 +510,7 @@ VER_DEP_MODULES = {
     ]),
     (3,12,0): (operator.lt, lambda x: x in [
         'run.basic_type_params',
+        'run.type_params_cdef_names',
     ]),
     (3,13): (operator.lt, lambda x: x in [
         # PEP 695 type parameters, with PEP 696 defaults

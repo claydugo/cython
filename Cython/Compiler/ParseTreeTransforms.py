@@ -3248,7 +3248,7 @@ class ExpandInplaceOperators(EnvTransform):
         return node
 
     def visit_LambdaNode(self, node):
-        # ... but in the function body of a PEP 695 generic function.
+        # ... but in the function body of a PEP 695 generic function or class.
         self.visitchildren(node)
         return node
 
@@ -3381,6 +3381,44 @@ class AdjustDefByDirectives(CythonTransform, SkipDeclarations):
         return node
 
 
+class _ClassDictNames(VisitorTransform):
+    """
+    Makes the names in an annotation scope inside a class body look up
+    the class namespace first (PEP 695).  Nested scopes are left alone.
+    """
+    def __init__(self, type_param_names):
+        super().__init__()
+        self.type_param_names = type_param_names
+
+    def visit_NameNode(self, node):
+        if node.name in self.type_param_names or node.is_cython_module or node.cython_attribute:
+            return node
+        return ExprNodes.ClassDictNameNode(
+            node.pos, name_node=node,
+            class_dict_cell=ExprNodes.NameNode(node.pos, name=EncodedString('__classdictcell__')))
+
+    def visit_LambdaNode(self, node):
+        for arg in node.def_node.args:
+            if arg.default is not None:
+                arg.default = self.visit(arg.default)
+        return node
+
+    def visit_GeneratorExpressionNode(self, node):
+        if isinstance(node.loop, Nodes._ForInStatNode):
+            node.loop.iterator = self.visit(node.loop.iterator)
+        return node
+
+    def visit_ComprehensionNode(self, node):
+        if isinstance(node.loop, Nodes._ForInStatNode):
+            node.loop.iterator = self.visit(node.loop.iterator)
+        return node
+
+    def visit_AnnotationNode(self, node):
+        return node
+
+    visit_Node = VisitorTransform.recurse_to_children
+
+
 class ExpandTypeParameters(ScopeTrackingTransform):
     """
     Implements PEP 695 generic functions, generic classes and type aliases.
@@ -3401,6 +3439,11 @@ class ExpandTypeParameters(ScopeTrackingTransform):
             return __pyx_function
         f = decorator(<generic parameters of f>(default))
 
+    An annotation scope in a class body also receives the class namespace,
+    where its names are looked up first.  As in CPython, it gets it through
+    the '__classdictcell__' of the class, which type.__new__() changes to hold
+    the dict of the new class.
+
     The type parameters (and type aliases) are created by CPython itself
     from a short generated source, which keeps their bounds, constraints,
     defaults and values lazily evaluated.  Each lazy expression becomes a
@@ -3408,7 +3451,7 @@ class ExpandTypeParameters(ScopeTrackingTransform):
     """
 
     def visit_DefNode(self, node):
-        scope_type = self.scope_type
+        scope_type, scope_node = self.scope_type, self.scope_node
         self.visit_FuncDefNode(node)
         if node.type_params is None:
             return node
@@ -3418,6 +3461,9 @@ class ExpandTypeParameters(ScopeTrackingTransform):
         type_params = node.type_params.params
         node.type_params = None
         pos = node.pos
+        names = [param.name for param in type_params]
+        rewrite = self._class_dict_names(scope_type, names)
+
         decorators = node.decorators or []
         node.decorators = None
         if scope_type == 'pyclass':
@@ -3440,7 +3486,7 @@ class ExpandTypeParameters(ScopeTrackingTransform):
         node.is_generic_function = True
         function = ExprNodes.LambdaNode(pos, def_node=node, defers_class_cell=scope_type == 'pyclass')
         function_name = ExprNodes.NameNode(pos, name=EncodedString('__pyx_function'))
-        stats = self._create_type_params(pos, type_params) + [
+        stats = self._create_type_params(pos, type_params, rewrite) + [
             Nodes.SingleAssignmentNode(pos, lhs=function_name, rhs=function),
             Nodes.SingleAssignmentNode(
                 pos,
@@ -3450,12 +3496,13 @@ class ExpandTypeParameters(ScopeTrackingTransform):
             Nodes.ReturnStatNode(pos, value=function_name.clone_node()),
         ]
         scope = self._annotation_scope(
-            pos, f"<generic parameters of {node.name}>", stats, decorators, defaults)
+            pos, f"<generic parameters of {node.name}>", stats, scope_type, scope_node, decorators, defaults)
         if scope_type == 'pyclass':
             scope.function_node = function
         return Nodes.SingleAssignmentNode(pos, lhs=ExprNodes.NameNode(pos, name=node.name), rhs=scope)
 
     def visit_ModuleNode(self, node):
+        self.class_dict_cells = {}
         self.qualified_name = []
         return super().visit_ModuleNode(node)
 
@@ -3473,15 +3520,33 @@ class ExpandTypeParameters(ScopeTrackingTransform):
         return node
 
     def visit_PyClassDefNode(self, node):
+        scope_type, scope_node = self.scope_type, self.scope_node
         self.qualified_name.append(node.name)
         super().visit_PyClassDefNode(node)
         self.qualified_name.pop()
+        if node in self.class_dict_cells:
+            class_dict_cell = self.class_dict_cells[node]
+            body = Nodes.StatListNode(node.pos, stats=[
+                node.body,
+                Nodes.SingleAssignmentNode(
+                    node.pos,
+                    lhs=ExprNodes.NameNode(node.pos, name=EncodedString('__classdictcell__')),
+                    rhs=class_dict_cell),
+            ])
+            node.body = Nodes.StatListNode(node.pos, stats=[LetNode(class_dict_cell, body)])
         if node.type_params is None:
             return node
         type_params = node.type_params.params
         node.type_params = None
         pos = node.pos
         names = [param.name for param in type_params]
+        rewrite = self._class_dict_names(scope_type, names)
+
+        node.bases = rewrite(node.bases)
+        if node.mkw is not None:
+            node.mkw = rewrite(node.mkw)
+        if node.metaclass is not None and not isinstance(node.metaclass, ExprNodes.PyClassMetaclassNode):
+            node.metaclass = rewrite(node.metaclass)
         generic = ExprNodes.NameNode(pos, name=EncodedString('__pyx_generic_base'))
         if isinstance(node.bases, ExprNodes.TupleNode):
             node.bases.args.append(generic)
@@ -3499,24 +3564,27 @@ class ExpandTypeParameters(ScopeTrackingTransform):
         decorators = node.decorators or []
         node.decorators = None
         node.target = ExprNodes.NameNode(pos, name=EncodedString('__pyx_class'))
-        stats = self._create_type_params(pos, type_params, generic_base=True) + [
+        stats = self._create_type_params(pos, type_params, rewrite, generic_base=True) + [
             node,
             Nodes.ReturnStatNode(pos, value=node.target.clone_node()),
         ]
         scope = self._annotation_scope(
-            pos, f"<generic parameters of {node.name}>", stats, decorators)
+            pos, f"<generic parameters of {node.name}>", stats, scope_type, scope_node, decorators)
         scope.def_node.private_names_class = node.name
         scope.def_node.private_names = [name for name in names if name.startswith('__')]
         return Nodes.SingleAssignmentNode(pos, lhs=ExprNodes.NameNode(pos, name=node.name), rhs=scope)
 
     def visit_TypeAliasNode(self, node):
+        scope_type, scope_node = self.scope_type, self.scope_node
         self.visitchildren(node)
         pos = node.pos
         type_params = node.type_params.params if node.type_params is not None else []
         names = [param.name for param in type_params]
+        rewrite = self._class_dict_names(scope_type, names)
+
         evaluators = []
-        source = self._type_params_source(type_params, evaluators)
-        evaluators.append(node.value)
+        source = self._type_params_source(type_params, evaluators, rewrite)
+        evaluators.append(rewrite(node.value))
         # Python 3.15+ takes the '__qualname__' of the alias from where it is defined,
         # so the source repeats the enclosing classes and functions.
         lines = [
@@ -3546,11 +3614,27 @@ class ExpandTypeParameters(ScopeTrackingTransform):
             ]
         else:
             stats = [Nodes.ReturnStatNode(pos, value=alias)]
-        scope = self._annotation_scope(pos, node.name, stats)
+        scope = self._annotation_scope(pos, node.name, stats, scope_type, scope_node)
         return Nodes.SingleAssignmentNode(pos, lhs=ExprNodes.NameNode(pos, name=node.name), rhs=scope)
 
-    def _annotation_scope(self, pos, name, stats, decorators=(), parameters=()):
+    def _class_dict_names(self, scope_type, type_param_names):
+        if scope_type != 'pyclass':
+            return lambda expr: expr
+        return _ClassDictNames(set(type_param_names))
+
+    def _annotation_scope(self, pos, name, stats, scope_type, scope_node, decorators=(), parameters=()):
         # 'parameters' are (name, value) pairs that are evaluated outside and passed in.
+        parameters = list(parameters)
+        if scope_type == 'pyclass':
+            if scope_node not in self.class_dict_cells:
+                self.class_dict_cells[scope_node] = LetRefNode(ExprNodes.PythonCapiCallNode(
+                    scope_node.pos, "__Pyx_NewClassDictCell",
+                    PyrexTypes.CFuncType(PyrexTypes.py_object_type, [
+                        PyrexTypes.CFuncTypeArg("class_namespace", PyrexTypes.py_object_type, None),
+                    ]),
+                    utility_code=Code.UtilityCode.load_cached("NewClassDictCell", "TypeParameters.c"),
+                    args=[ExprNodes.PyClassLocalsExprNode(scope_node.pos, scope_node.dict)]))
+            parameters.insert(0, (EncodedString('__classdictcell__'), self.class_dict_cells[scope_node]))
         args = [
             Nodes.CArgDeclNode(
                 pos,
@@ -3574,10 +3658,10 @@ class ExpandTypeParameters(ScopeTrackingTransform):
     def _type_params_tuple(pos, names):
         return ExprNodes.TupleNode(pos, args=[ExprNodes.NameNode(pos, name=name) for name in names])
 
-    def _create_type_params(self, pos, type_params, generic_base=False):
+    def _create_type_params(self, pos, type_params, rewrite, generic_base=False):
         # A generic class also gets its 'Generic[...]' base from the generated source.
         evaluators = []
-        source = self._type_params_source(type_params, evaluators)
+        source = self._type_params_source(type_params, evaluators, rewrite)
         type_params_name = ExprNodes.NameNode(pos, name=EncodedString('__pyx_type_params'))
         if generic_base:
             source = (
@@ -3602,9 +3686,9 @@ class ExpandTypeParameters(ScopeTrackingTransform):
         ]
 
     @staticmethod
-    def _type_params_source(type_params, evaluators):
+    def _type_params_source(type_params, evaluators, rewrite):
         def evaluator(expr):
-            evaluators.append(expr)
+            evaluators.append(rewrite(expr))
             return f"_pyx_evaluators[{len(evaluators) - 1}]()"
 
         def starred_evaluator(expr):
@@ -4172,7 +4256,7 @@ class InjectGilHandling(VisitorTransform, SkipDeclarations):
         return node
 
     def visit_LambdaNode(self, node):
-        # The function body of a PEP 695 generic function.
+        # The function body of a PEP 695 generic function or class.
         self.visitchildren(node)
         return node
 
@@ -4589,8 +4673,10 @@ class TransformBuiltinMethods(EnvTransform):
 
         # Go up the stack, find the first class node and its direct method (i.e. function).
         fdef_node = class_node = generator_node = None
+        in_annotation_scope = False
         for stack_node, stack_scope in reversed(self.env_stack):
             if stack_scope.is_annotation_scope:
+                in_annotation_scope = True
                 continue
             if isinstance(stack_node, Nodes.ClassDefNode):
                 class_node = stack_node
@@ -4600,9 +4686,16 @@ class TransformBuiltinMethods(EnvTransform):
                 generator_node = stack_node
                 fdef_node = stack_node.gbody
                 fdef_scope = stack_scope
+                in_annotation_scope = False
             elif isinstance(stack_node, Nodes.FuncDefNode):
                 fdef_node = stack_node
                 fdef_scope = stack_scope
+                in_annotation_scope = False
+
+        if class_node and class_scope.is_py_class_scope and in_annotation_scope and not (
+                fdef_node and (generator_node or fdef_node).is_generic_function):
+            error(node.pos, "'__class__' is not supported in type parameters and type aliases of a class body")
+            return node
 
         if not fdef_node or not class_node:
             # failed to find a class or function
