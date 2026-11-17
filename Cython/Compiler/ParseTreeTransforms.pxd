@@ -59,7 +59,6 @@ cdef class MarkClosureVisitor(CythonTransform):
 @cython.final
 cdef class CreateClosureClasses(CythonTransform):
     cdef list path
-    cdef bint in_lambda
     cdef module_scope
     cdef generator_class
 
