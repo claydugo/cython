@@ -161,31 +161,31 @@ type TrailingTypeVarNewline = int; z = 1
 
 _WARNINGS = """
 10:0: Type aliases are currently ignored by Cython. This will be replaced with 'MyTypeVar = None'.
-16:9: Type parameters are currently completely ignored by Cython.
-23:9: Type parameters are currently completely ignored by Cython.
-30:9: Type parameters are currently completely ignored by Cython.
-37:10: Type parameters are currently completely ignored by Cython.
-44:11: Type parameters are currently completely ignored by Cython.
-51:9: Type parameters are currently completely ignored by Cython.
-59:9: Type parameters are currently completely ignored by Cython. 'cclass' extension types are unlikely to use them meaningfully in future.
-66:7: Type parameters are currently completely ignored by Cython.
-73:7: Type parameters are currently completely ignored by Cython.
-80:7: Type parameters are currently completely ignored by Cython.
-87:8: Type parameters are currently completely ignored by Cython.
-94:9: Type parameters are currently completely ignored by Cython.
-102:7: Type parameters are currently completely ignored by Cython. 'cfunc' functions are unlikely to use them meaningfully in future.
-113:8: Type parameters are currently completely ignored by Cython. 'ccall' functions are unlikely to use them meaningfully in future.
-120:28: Type parameters are currently completely ignored by Cython.
+16:8: Type parameters are currently completely ignored by Cython.
+23:8: Type parameters are currently completely ignored by Cython.
+30:8: Type parameters are currently completely ignored by Cython.
+37:8: Type parameters are currently completely ignored by Cython.
+44:8: Type parameters are currently completely ignored by Cython.
+51:8: Type parameters are currently completely ignored by Cython.
+59:8: Type parameters are currently completely ignored by Cython. 'cclass' extension types are unlikely to use them meaningfully in future.
+66:6: Type parameters are currently completely ignored by Cython.
+73:6: Type parameters are currently completely ignored by Cython.
+80:6: Type parameters are currently completely ignored by Cython.
+87:6: Type parameters are currently completely ignored by Cython.
+94:6: Type parameters are currently completely ignored by Cython.
+102:6: Type parameters are currently completely ignored by Cython. 'cfunc' functions are unlikely to use them meaningfully in future.
+113:7: Type parameters are currently completely ignored by Cython. 'ccall' functions are unlikely to use them meaningfully in future.
+120:27: Type parameters are currently completely ignored by Cython.
 127:0: Type aliases are currently ignored by Cython. This will be replaced with 'GenexprAllowedInTypeVar = None'.
-129:29: Type parameters are currently completely ignored by Cython.
+129:28: Type parameters are currently completely ignored by Cython.
 129:61: Unknown type declaration 'T' in annotation, ignoring
-136:28: Type parameters are currently completely ignored by Cython.
+136:27: Type parameters are currently completely ignored by Cython.
 136:35: Failed to convert lambda to string representation in annotation
 136:35: Unknown type declaration in annotation, ignoring
-152:19: Type parameters are currently completely ignored by Cython.
+152:18: Type parameters are currently completely ignored by Cython.
 152:26: Unknown type declaration 'T' in annotation, ignoring
 152:32: Unknown type declaration 'T' in annotation, ignoring
-155:20: Type parameters are currently completely ignored by Cython.
+155:19: Type parameters are currently completely ignored by Cython.
 158:0: Type aliases are currently ignored by Cython. This will be replaced with 'TrailingTypeVarComma = None'.
 160:0: Type aliases are currently ignored by Cython. This will be replaced with 'TrailingTypeVarNewline = None'.
 

@@ -479,10 +479,17 @@ class PostParse(ScopeTrackingTransform):
         if not in_type_param:
             self.in_type_param = "a TypeVar bound"
         seen = set()
+        seen_default = False
         for p in node.params:
             if p.name in seen:
                 error(p.pos, f"duplicate type parameter '{p.name}'")
             seen.add(p.name)
+            if p.default_value is not None:
+                seen_default = True
+                if p.default_value.is_starred and not p.is_star:
+                    error(p.default_value.pos, "starred expression is not allowed here")
+            elif seen_default:
+                error(p.pos, f"non-default type parameter '{p.name}' follows default type parameter")
         self.visitchildren(node)
         self.in_type_param = in_type_param
         return node
