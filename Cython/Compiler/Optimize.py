@@ -2276,7 +2276,7 @@ class InlineDefNodeCalls(Visitor.NodeRefCleanupMixin, Visitor.EnvTransform):
         if not function_name.is_name:
             return node
         function = self.get_constant_value_node(function_name)
-        if not isinstance(function, ExprNodes.PyCFunctionNode):
+        if not isinstance(function, ExprNodes.PyCFunctionNode) or isinstance(function, ExprNodes.DirectlyCalledLambdaNode):
             return node
         inlined = ExprNodes.InlinedDefNodeCallNode(
             node.pos, function_name=function_name,

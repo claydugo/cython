@@ -11389,43 +11389,23 @@ class LambdaNode(InnerFunctionNode):
         super().generate_result_code(code)
 
 
-class GeneratorExpressionNode(LambdaNode):
-    # A generator expression, e.g.  (i for i in range(10))
+class DirectlyCalledLambdaNode(LambdaNode):
+    # A function that is called where it is defined, without creating a function object.
+    # The result is the return value of the call.
     #
-    # Result is a generator.
-    #
-    # loop      ForStatNode   the for-loop, containing a YieldExprNode
-    # def_node  DefNode       the underlying generator 'def' node
     # call_parameters [ExprNode]   (Internal) parameters passed to the DefNode call
 
-    name = StringEncoding.EncodedString('genexpr')
     binding = False
 
     child_attrs = LambdaNode.child_attrs + ["call_parameters"]
     subexprs = LambdaNode.subexprs + ["call_parameters"]
 
-    def __init__(self, pos, *args, **kwds):
-        super().__init__(pos, *args, **kwds)
-        self.call_parameters = []
-
     def analyse_declarations(self, env):
-        if hasattr(self, "genexpr_name"):
-            # this if-statement makes it safe to run twice
-            return
-        self.genexpr_name = env.next_id('genexpr')
         super().analyse_declarations(env)
         # No pymethdef required
         self.def_node.pymethdef_required = False
         self.def_node.py_wrapper_required = False
         self.def_node.is_cyfunction = False
-        # Force genexpr signature
-        self.def_node.entry.signature = TypeSlots.pyfunction_noargs
-        # setup loop scope
-        if isinstance(self.loop, Nodes._ForInStatNode):
-            assert isinstance(self.loop.iterator, ScopedExprNode)
-            self.loop.iterator.init_scope(None, env)
-        else:
-            assert isinstance(self.loop, Nodes.ForFromStatNode)
 
     def generate_result_code(self, code):
         args_to_call = ([self.closure_result_code()] +
@@ -11438,6 +11418,36 @@ class GeneratorExpressionNode(LambdaNode):
                 args_to_call,
                 code.error_goto_if_null(self.result(), self.pos)))
         self.generate_gotref(code)
+
+
+class GeneratorExpressionNode(DirectlyCalledLambdaNode):
+    # A generator expression, e.g.  (i for i in range(10))
+    #
+    # Result is a generator.
+    #
+    # loop      ForStatNode   the for-loop, containing a YieldExprNode
+    # def_node  DefNode       the underlying generator 'def' node
+
+    name = StringEncoding.EncodedString('genexpr')
+
+    def __init__(self, pos, *args, **kwds):
+        super().__init__(pos, *args, **kwds)
+        self.call_parameters = []
+
+    def analyse_declarations(self, env):
+        if hasattr(self, "genexpr_name"):
+            # this if-statement makes it safe to run twice
+            return
+        self.genexpr_name = env.next_id('genexpr')
+        super().analyse_declarations(env)
+        # Force genexpr signature
+        self.def_node.entry.signature = TypeSlots.pyfunction_noargs
+        # setup loop scope
+        if isinstance(self.loop, Nodes._ForInStatNode):
+            assert isinstance(self.loop.iterator, ScopedExprNode)
+            self.loop.iterator.init_scope(None, env)
+        else:
+            assert isinstance(self.loop, Nodes.ForFromStatNode)
 
 
 class YieldExprNode(ExprNode):
