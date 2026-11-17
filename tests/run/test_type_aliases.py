@@ -237,7 +237,9 @@ class TypeParamsAliasValueTest:  # (unittest.TestCase):
             MissingName.__value__
         _My_X = int
         self.assertEqual(MissingName.__value__, list[int])
-        del _My_X
+        # Cython: can't delete a name that a closure uses, so rebind it.
+        # del _My_X
+        _My_X = str
         # Cache should still work:
         self.assertEqual(MissingName.__value__, list[int])
 
@@ -411,7 +413,8 @@ type GenericAliasMultipleTypes[X, Y] = dict[X, Y]
 type RecursiveGenericAlias[X] = dict[str, RecursiveAlias[X]]
 type BoundGenericAlias[X: int] = set[X]
 type ConstrainedGenericAlias[LongName: (str, bytes)] = list[LongName]
-type AllTypesAlias[A, *B, **C] = Callable[C, A] | tuple[*B]
+# Cython: "x[*a]" does not compile, "x[*a,]" means the same.
+type AllTypesAlias[A, *B, **C] = Callable[C, A] | tuple[*B,]
 
 
 class TypeAliasPickleTest: # (unittest.TestCase):

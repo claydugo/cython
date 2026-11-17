@@ -11409,8 +11409,8 @@ class DirectlyCalledLambdaNode(LambdaNode):
         self.def_node.is_cyfunction = False
 
     def generate_result_code(self, code):
-        args_to_call = ([self.closure_result_code()] +
-                        [ cp.result() for cp in self.call_parameters ])
+        args_to_call = [self.closure_result_code()] + [
+            parameter.result_as(arg.type) for arg, parameter in zip(self.def_node.args, self.call_parameters)]
         args_to_call = ", ".join(args_to_call)
         code.putln(
             '%s = %s(%s); %s' % (

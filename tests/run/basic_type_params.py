@@ -1,203 +1,170 @@
 # mode: run
-# tag: pure3.13, warnings
+# tag: pure3.13
 
-# This is just to check that our minimal implementation of typeparams
-# produces usable functions and classes.  Beyond that, they don't do
-# anything and aren't expected to do anything
+# The CPython tests for PEP 695 are in "test_type_params.py" and
+# "test_type_aliases.py".  These are the Cython-specific cases.
+
+import functools
 
 import cython
 
-type MyTypeVar[T] = list[T]
 
-# Cython will produce an evaluateable variable for MyTypeVar
-# (abeit set to None) and this pointless-looking assert is just to check that.
-assert isinstance(MyTypeVar, object)
+def wrap(function):
+    @functools.wraps(function)
+    def wrapper(n):
+        return 'wrapped', function(n)
+    return wrapper
 
-class C1[T]:
+
+@wrap
+def decorated[T](n):
     """
-    >>> C1()  # doctest: +ELLIPSIS
-    <basic_type_params.C1 object at ...>
+    The name in the body is the decorated function, not the function of the annotation scope.
+
+    >>> decorated(1)
+    ('wrapped', ('wrapped', 0))
     """
+    return 0 if n == 0 else decorated(n - 1)
+
+
+class Decorated:
     pass
 
-class C2[T: int]:
-    """
-    >>> C2()  # doctest: +ELLIPSIS
-    <basic_type_params.C2 object at ...>
-    """
-    pass
 
-class C3[T=int]:
+def error_after_decorator():
     """
-    >>> C3()  # doctest: +ELLIPSIS
-    <basic_type_params.C3 object at ...>
+    >>> error_after_decorator()
+    [True, True]
     """
-    pass
+    decorated = []
 
-class C4[*T]:
-    """
-    >>> C4()  # doctest: +ELLIPSIS
-    <basic_type_params.C4 object at ...>
-    """
-    pass
+    def replace(function):
+        decorated.append(Decorated())
+        return decorated[-1]
 
-class C5[**T]:
-    """
-    >>> C5()  # doctest: +ELLIPSIS
-    <basic_type_params.C5 object at ...>
-    """
-    pass
+    def define():
+        @replace
+        def function[T]():
+            pass
+        raise ValueError
 
-class C6[T](list):
-    """
-    >>> C6()
-    []
-    """
-    pass
+    for _ in range(2):
+        try:
+            define()
+        except ValueError:
+            pass
+    return [type(value) is Decorated for value in decorated]
 
-@cython.cclass
-class CC[T]:
-    """
-    >>> CC()  # doctest: +ELLIPSIS
-    <basic_type_params.CC object at ...>
-    """
-    pass
 
-def f1[T]():
-    """
-    >>> f1()
-    hello from f1
-    """
-    print("hello from f1")
+def items(values):
+    return values
 
-def f2[T: int]():
-    """
-    >>> f2()
-    hello from f2
-    """
-    print("hello from f2")
 
-def f3[T = int](x):
-    """
-    >>> f3(None)
-    hello from f3
-    """
-    print("hello from f3")
+async def total(values):
+    return sum(values)
 
-def f4[*T]():
-    """
-    >>> f4()
-    hello from f4
-    """
-    print("hello from f4")
 
-def f5[**T](x, y):
+class SameNames:
     """
-    >>> f5(1, 2)
-    hello from f5
+    Generic generators and coroutines do not hide a global with the same name.
+
+    >>> list(SameNames().items([1, 2]))
+    [1, 2]
+    >>> SameNames().total([1, 2]).send(None)
+    Traceback (most recent call last):
+    StopIteration: ('Item', 3)
+    >>> SameNames.total.__qualname__, SameNames.items.__qualname__
+    ('SameNames.total', 'SameNames.items')
     """
-    print("hello from f5")
+    def items[Item](self, values: list[Item]):
+        yield from items(values)
 
-@cython.cfunc
-def cf[T](a):
-    print("hello from cf")
+    async def total[Item](self, values: list[Item]):
+        return Item.__name__, await total(values)
 
-def call_cf(a):
+
+def builtin_type_default[T](kind=str, *, other=int):
     """
-    >>> call_cf(1)
-    hello from cf
+    >>> builtin_type_default()
+    (<class 'str'>, <class 'int'>)
     """
-    return cf(a)
+    return kind, other
 
-@cython.ccall
-def cpf[T]():
+
+def typed[T](n: cython.int = len("abcd")) -> cython.int:
     """
-    >>> cpf()
-    hello from cpf
+    >>> typed(), typed.__doc__ is not None
+    (6, True)
     """
-    print("hello from cpf")
+    total: cython.int = 0
+    i: cython.int
+    with cython.nogil:
+        for i in range(n):
+            total += i
+    return total
 
-def genexpr_allowed_in_args[T](x=tuple(i for i in range(3))):
+
+class Counter[T]:
     """
-    >>> genexpr_allowed_in_args()
-    (0, 1, 2)
+    >>> Counter().increment()
+    (1, True)
     """
-    return x
+    count = 0
 
-type GenexprAllowedInTypeVar = tuple(x for x in (int,))
+    def increment(self):
+        def read():
+            return self.count
+        self.count += 1
+        return read(), __class__ is Counter
 
-def genexpr_allowed_in_bound[T: tuple(x for x in (int,))](x: T):
+
+def global_generic_class():
     """
-    >>> genexpr_allowed_in_bound(1)
-    1
+    >>> cls = global_generic_class()
+    >>> cls.__qualname__, cls.method.__qualname__
+    ('GlobalGeneric', 'GlobalGeneric.method')
     """
-    return x
+    global GlobalGeneric
 
-def yield_allowed_in_lambda[T](x: (lambda: (yield)) = 1):
+    class GlobalGeneric[T]:
+        def method(self):
+            pass
+
+    return GlobalGeneric
+
+
+def nonlocal_in_generic_class():
     """
-    >>> yield_allowed_in_lambda()
-    1
+    >>> nonlocal_in_generic_class()
+    2
     """
-    return x
+    value = 1
 
-def named_expression_allowed_in_default(x=(y := 1)):
+    class Generic[T]:
+        nonlocal value
+        value = 2
+
+    return value
+
+
+constraints = (int, str)
+
+
+def starred_constraints[T: (*constraints, bytes)]():
     """
-    >>> named_expression_allowed_in_default()
-    1
-    >>> y
-    1
+    >>> starred_constraints.__type_params__[0].__constraints__
+    (<class 'int'>, <class 'str'>, <class 'bytes'>)
     """
-    return x
-
-def trailing_comma[T,](x: T) -> T:
-    return x
-
-class TrailingComma[T,]:
-    pass
-
-type TrailingTypeVarComma[T,] = list[T]
-
-type TrailingTypeVarNewline = int; z = 1
-
-_WARNINGS = """
-10:0: Type aliases are currently ignored by Cython. This will be replaced with 'MyTypeVar = None'.
-16:8: Type parameters are currently completely ignored by Cython.
-23:8: Type parameters are currently completely ignored by Cython.
-30:8: Type parameters are currently completely ignored by Cython.
-37:8: Type parameters are currently completely ignored by Cython.
-44:8: Type parameters are currently completely ignored by Cython.
-51:8: Type parameters are currently completely ignored by Cython.
-59:8: Type parameters are currently completely ignored by Cython. 'cclass' extension types are unlikely to use them meaningfully in future.
-66:6: Type parameters are currently completely ignored by Cython.
-73:6: Type parameters are currently completely ignored by Cython.
-80:6: Type parameters are currently completely ignored by Cython.
-87:6: Type parameters are currently completely ignored by Cython.
-94:6: Type parameters are currently completely ignored by Cython.
-102:6: Type parameters are currently completely ignored by Cython. 'cfunc' functions are unlikely to use them meaningfully in future.
-113:7: Type parameters are currently completely ignored by Cython. 'ccall' functions are unlikely to use them meaningfully in future.
-120:27: Type parameters are currently completely ignored by Cython.
-127:0: Type aliases are currently ignored by Cython. This will be replaced with 'GenexprAllowedInTypeVar = None'.
-129:28: Type parameters are currently completely ignored by Cython.
-129:61: Unknown type declaration 'T' in annotation, ignoring
-136:27: Type parameters are currently completely ignored by Cython.
-136:35: Failed to convert lambda to string representation in annotation
-136:35: Unknown type declaration in annotation, ignoring
-152:18: Type parameters are currently completely ignored by Cython.
-152:26: Unknown type declaration 'T' in annotation, ignoring
-152:32: Unknown type declaration 'T' in annotation, ignoring
-155:19: Type parameters are currently completely ignored by Cython.
-158:0: Type aliases are currently ignored by Cython. This will be replaced with 'TrailingTypeVarComma = None'.
-160:0: Type aliases are currently ignored by Cython. This will be replaced with 'TrailingTypeVarNewline = None'.
-
-# Spurious
-112:0: 'cpf' redeclared
-"""
 
 
 @cython.cclass
 class ExtensionTypeAlias:
-    """
-    >>> ExtensionTypeAlias.__name__
-    'ExtensionTypeAlias'
-    """
     type Item = int
+
+
+def extension_type_alias():
+    """
+    >>> extension_type_alias()
+    <class 'int'>
+    """
+    return ExtensionTypeAlias.Item.__value__

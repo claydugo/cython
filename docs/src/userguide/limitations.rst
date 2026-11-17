@@ -64,3 +64,24 @@ Identity vs. equality for inferred literals
         b = a        # creates a new Python float object
         c = a        # creates a new Python float object
     print(b is c)     # most likely not the same object
+
+
+Type parameters and type aliases (PEP 695)
+==========================================
+
+Generic functions, generic classes and ``type`` statements need Python 3.12
+or later at runtime, and type parameter defaults need Python 3.13 or later.
+CPython itself creates the type parameters and type aliases, so that their
+bounds, constraints, defaults and values stay lazily evaluated.
+For this reason, ``annotationlib`` cannot show the names in these lazily
+evaluated expressions in the ``STRING`` and ``FORWARDREF`` formats.
+
+In a class body, type parameters and type aliases cannot use ``__class__``.
+In an extension type, a type alias cannot use names from the class body.
+
+Type parameters of ``cdef`` and ``cpdef`` functions, extension types and methods
+of extension types are ignored, with a warning.  Their names do not exist at runtime.
+Type parameters are not allowed on fused functions, and generic functions and
+classes cannot contain fused functions.
+A generic function is always a Cython function object with a ``__type_params__``
+attribute, also when the ``binding`` directive is ``False``.
