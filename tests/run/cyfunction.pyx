@@ -599,6 +599,29 @@ def test_annotate():
     return inner
 
 
+def test_type_params():
+    """
+    Like Python functions, Cython functions have '__type_params__' on Python 3.12+.
+
+    >>> import sys
+    >>> f = test_type_params()
+    >>> if sys.version_info >= (3, 12):
+    ...     empty = f.__type_params__
+    ...     f.__type_params__ = (int,)
+    ...     try:
+    ...         f.__type_params__ = [int]
+    ...     except TypeError as error:
+    ...         message = str(error)
+    ...     empty, f.__type_params__, message
+    ... else:
+    ...     ((), (int,), '__type_params__ must be set to a tuple')
+    ((), (<class 'int'>,), '__type_params__ must be set to a tuple')
+    """
+    def f():
+        pass
+    return f
+
+
 class FuncWrapper:
     def __init__(self, function):
         self.function = function
