@@ -639,7 +639,7 @@ __Pyx_CyFunction_set_annotate_in_dict_if_exists(PyObject *op_in, PyObject *value
 }
 
 static int
-__Pyx_CyFunction_set_annotate_in_dict(PyObject *op_in, PyObject *value) {
+__Pyx_CyFunction_set_in_dict(PyObject *op_in, PyObject *name, PyObject *value) {
     PyObject *dict;
     int result;
 #if CYTHON_COMPILING_IN_LIMITED_API && __PYX_LIMITED_VERSION_HEX < 0x030A0000
@@ -648,10 +648,33 @@ __Pyx_CyFunction_set_annotate_in_dict(PyObject *op_in, PyObject *value) {
     dict = PyObject_GenericGetDict(op_in, NULL);
 #endif
     if (unlikely(!dict)) return -1;
-    result = PyDict_SetItem(dict, PYIDENT("__annotate__"), value);
+    result = PyDict_SetItem(dict, name, value);
     Py_DECREF(dict);
     return result;
 }
+
+#if PY_VERSION_HEX >= 0x030C0000
+static PyObject *
+__Pyx_CyFunction_get_type_params(PyObject *op, void *context) {
+    PyObject *dict, *result = NULL;
+    CYTHON_UNUSED_VAR(context);
+    if (__Pyx_CyFunction_get_dict_if_exists(op, &dict)) {
+        if (unlikely(__Pyx_PyDict_GetItemRef(dict, PYIDENT("__type_params__"), &result) < 0)) return NULL;
+    }
+    // like Python functions, a function without PEP 695 type parameters has an empty tuple
+    return result ? result : PyTuple_New(0);
+}
+
+static int
+__Pyx_CyFunction_set_type_params(PyObject *op, PyObject *value, void *context) {
+    CYTHON_UNUSED_VAR(context);
+    if (unlikely(value == NULL || !PyTuple_Check(value))) {
+        PyErr_SetString(PyExc_TypeError, "__type_params__ must be set to a tuple");
+        return -1;
+    }
+    return __Pyx_CyFunction_set_in_dict(op, PYIDENT("__type_params__"), value);
+}
+#endif
 
 static PyObject *
 __Pyx_CyFunction_get_annotations_locked(__pyx_CyFunctionObject *op) {
@@ -762,7 +785,7 @@ __Pyx_CyFunction_set_annotate(PyObject *op_in, PyObject* value, void *context) {
         Py_CLEAR(op->func_annotations);
         __Pyx_END_CRITICAL_SECTION();
     }
-    return __Pyx_CyFunction_set_annotate_in_dict(op_in, value);
+    return __Pyx_CyFunction_set_in_dict(op_in, PYIDENT("__annotate__"), value);
 }
 
 #if __PYX_LIMITED_VERSION_HEX < 0x030B0000
@@ -917,6 +940,9 @@ static PyGetSetDef __pyx_CyFunction_getsets[] = {
     {"__kwdefaults__", (getter)__Pyx_CyFunction_get_kwdefaults, (setter)__Pyx_CyFunction_set_kwdefaults, 0, 0},
     {"__annotations__", (getter)__Pyx_CyFunction_get_annotations, (setter)__Pyx_CyFunction_set_annotations, 0, 0},
     {"__annotate__", (getter)__Pyx_CyFunction_get_annotate, (setter)__Pyx_CyFunction_set_annotate, 0, 0},
+#if PY_VERSION_HEX >= 0x030C0000
+    {"__type_params__", (getter)__Pyx_CyFunction_get_type_params, (setter)__Pyx_CyFunction_set_type_params, 0, 0},
+#endif
 #if __PYX_LIMITED_VERSION_HEX < 0x030B0000
     {"_is_coroutine", (getter)__Pyx_CyFunction_get_is_coroutine, 0, 0, 0},
 #endif
