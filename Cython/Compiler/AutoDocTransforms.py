@@ -87,7 +87,7 @@ class EmbedSignature(CythonTransform):
             if not self.is_format_clinic:
                 annotation = self._fmt_annotation(arg.annotation)
         if arg.default:
-            defaultval = self._fmt_expr(arg.default)
+            defaultval = self._fmt_expr(arg.original_default or arg.default)
         if annotation:
             arg_doc = arg_doc + (': %s' % annotation)
             if defaultval:
@@ -205,7 +205,10 @@ class EmbedSignature(CythonTransform):
         return node
 
     def visit_LambdaNode(self, node):
-        # lambda expressions so not have signature or inner functions
+        # lambda expressions so not have signature or inner functions,
+        # but PEP 695 generic functions are lambda nodes
+        if node.def_node.is_generic_function:
+            self.visit(node.def_node)
         return node
 
     def visit_DefNode(self, node):

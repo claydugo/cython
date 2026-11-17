@@ -950,6 +950,7 @@ class CArgDeclNode(Node):
     # or_none        boolean            Tagged with 'or None'
     # accept_none    boolean            Resolved boolean for not_none/or_none
     # default        ExprNode or None
+    # original_default  ExprNode or None  'default' as written, if it was moved out (PEP 695)
     # default_value  PyObjectConst      constant for default value
     # annotation     ExprNode or None   Py3 function arg annotation
     # is_self_arg    boolean            Is the "self" arg of an extension type method
@@ -978,6 +979,7 @@ class CArgDeclNode(Node):
     type = None
     name_declarator = None
     default_value = None
+    original_default = None
     annotation = None
     is_dynamic = 0
     defaults_class_key = None
@@ -3222,6 +3224,8 @@ class DefNode(FuncDefNode):
     #  py_cfunc_node  PyCFunctionNode/InnerFunctionNode   The PyCFunction to create and assign
     #
     # decorator_indirection IndirectionNode Used to remove __Pyx_Method_ClassMethod for fused functions
+    #
+    # is_generic_function   boolean    A PEP 695 generic function, which is an expression that does not bind its name
 
     child_attrs = ["args", "star_arg", "starstar_arg", "body", "decorators", "return_type_annotation", "type_params"]
     outer_attrs = ["decorators", "return_type_annotation", "type_params"]
@@ -3243,6 +3247,7 @@ class DefNode(FuncDefNode):
     defaults_struct = None  # Dynamic kwrds structure name
     doc = None
     type_params = None
+    is_generic_function = False
 
     fused_py_func = False
     specialized_cpdefs = None
@@ -3379,7 +3384,7 @@ class DefNode(FuncDefNode):
                     self.pos, decorator=NameNode(self.pos, name=EncodedString('classmethod'))))
 
         self.analyse_argument_types(env)
-        if self.name == '<lambda>':
+        if self.name == '<lambda>' or self.is_generic_function:
             self.declare_lambda_function(env)
         else:
             self.declare_pyfunction(env)
@@ -3642,6 +3647,12 @@ class DefNode(FuncDefNode):
     def declare_lambda_function(self, env):
         entry = env.declare_lambda_function(self.lambda_name, self.pos)
         entry.doc = None
+        if self.is_generic_function:
+            entry.name = self.name
+            entry.qualified_name = env.qualify_name(self.name)
+            if Options.docstrings:
+                entry.doc = embed_position(self.pos, self.doc)
+                entry.doc_cname = punycodify_name(Naming.funcdoc_prefix + env.next_id(env.scope_prefix) + self.name)
         self.entry = entry
         self.entry.pyfunc_cname = entry.cname
 
@@ -3687,11 +3698,11 @@ class DefNode(FuncDefNode):
         return self
 
     def needs_assignment_synthesis(self, env, code=None):
+        if self.no_assignment_synthesis:
+            return False
         if self.is_staticmethod:
             return True
         if self.specialized_cpdefs or self.entry.is_fused_specialized:
-            return False
-        if self.no_assignment_synthesis:
             return False
         if self.entry.is_special:
             return False

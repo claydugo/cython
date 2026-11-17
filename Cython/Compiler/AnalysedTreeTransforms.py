@@ -59,6 +59,12 @@ class AutoTestDictTransform(ScopeTrackingTransform):
         # do not have a docstring
         return node
 
+    def visit_LambdaNode(self, node):
+        # PEP 695 generic functions are lambda nodes
+        if node.def_node.is_generic_function:
+            self.visit_FuncDefNode(node.def_node)
+        return node
+
     def visit_FuncDefNode(self, node):
         if not node.doc or (isinstance(node, DefNode) and node.fused_py_func):
             return node

@@ -3267,6 +3267,11 @@ class ExpandInplaceOperators(EnvTransform):
         # In-place assignments can't happen within an expression.
         return node
 
+    def visit_LambdaNode(self, node):
+        # ... but in the function body of a PEP 695 generic function.
+        self.visitchildren(node)
+        return node
+
 
 class AdjustDefByDirectives(CythonTransform, SkipDeclarations):
     """
@@ -3702,7 +3707,6 @@ class CreateClosureClasses(CythonTransform):
     def __init__(self, context):
         super().__init__(context)
         self.path = []
-        self.in_lambda = False
 
     def visit_ModuleNode(self, node):
         self.module_scope = node.scope
@@ -3814,17 +3818,15 @@ class CreateClosureClasses(CythonTransform):
             # fused function, an error has been previously issued
             return node
 
-        was_in_lambda = self.in_lambda
-        self.in_lambda = True
         self.create_class_from_scope(node.def_node, self.module_scope, node)
-        self.visitchildren(node)
-        self.in_lambda = was_in_lambda
+        self.visitchildren(node, attrs=None, exclude=('def_node',))
+        # The function body of a lambda can contain further functions (e.g. a PEP 695 generic method).
+        self.path.append(node.def_node)
+        self.visitchildren(node.def_node)
+        self.path.pop()
         return node
 
     def visit_FuncDefNode(self, node):
-        if self.in_lambda:
-            self.visitchildren(node)
-            return node
         if node.needs_closure or self.path:
             self.create_class_from_scope(node, self.module_scope)
             self.path.append(node)
@@ -3897,6 +3899,11 @@ class InjectGilHandling(VisitorTransform, SkipDeclarations):
 
     def visit_ExprNode(self, node):
         # No special GIL handling inside of expressions for now.
+        return node
+
+    def visit_LambdaNode(self, node):
+        # The function body of a PEP 695 generic function.
+        self.visitchildren(node)
         return node
 
     visit_Node = VisitorTransform.recurse_to_children
