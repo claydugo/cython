@@ -1,14 +1,14 @@
 # tag: allow_unknown_names
+# cython: language_level=3
 
 # Modified slightly from CPython.
-# It's almost entirely a compile-only test here since Cython doesn't actually
-# handle this feature and so almost all tests are disabled
-# (mostly just by removing the unittest.TestCase base class).
+# Code that CPython runs through "run_code()" is inlined here so that Cython compiles it.
 
 try:
     import annotationlib
 except ImportError:
     pass
+import sys
 import textwrap
 import types
 import unittest
@@ -16,7 +16,17 @@ import pickle
 import weakref
 #from test.support import check_syntax_error, run_code, run_no_yield_async_fn
 from Cython.TestUtils import parse_python_code
-run_code = run_no_yield_async_fn = None
+
+def run_no_yield_async_fn(async_fn, /, *args, **kwargs):
+    coro = async_fn(*args, **kwargs)
+    try:
+        coro.send(None)
+    except StopIteration as e:
+        return e.value
+    else:
+        raise AssertionError("coroutine did not complete")
+    finally:
+        coro.close()
 
 def check_syntax_error(testcase, code, errtext=''):
     with testcase.assertRaises(SyntaxError):
@@ -42,118 +52,101 @@ class TypeParamsInvalidTest(unittest.TestCase):
         check_syntax_error(self, 'class C[A, *A](): ...', "duplicate type parameter 'A'")
         check_syntax_error(self, 'class C[*A, **A](): ...', "duplicate type parameter 'A'")
 
-    def _test_name_non_collision_02(self):
-        ns = run_code("""def func[A](A): return A""")
-        func = ns["func"]
+    def test_name_non_collision_02(self):
+        def func[A](A): return A
         self.assertEqual(func(1), 1)
         A, = func.__type_params__
         self.assertEqual(A.__name__, "A")
 
-    def _test_name_non_collision_03(self):
-        ns = run_code("""def func[A](*A): return A""")
-        func = ns["func"]
+    def test_name_non_collision_03(self):
+        def func[A](*A): return A
         self.assertEqual(func(1), (1,))
         A, = func.__type_params__
         self.assertEqual(A.__name__, "A")
 
-    def _test_name_non_collision_04(self):
+    def test_name_non_collision_04(self):
         # Mangled names should not cause a conflict.
-        ns = run_code("""
-            class ClassA:
-                def func[__A](self, __A): return __A
-            """
-        )
-        cls = ns["ClassA"]
+        class ClassA:
+            def func[__A](self, __A): return __A
+
+        cls = ClassA
         self.assertEqual(cls().func(1), 1)
         A, = cls.func.__type_params__
         self.assertEqual(A.__name__, "__A")
 
-    def _test_name_non_collision_05(self):
-        ns = run_code("""
-            class ClassA:
-                def func[_ClassA__A](self, __A): return __A
-            """
-        )
-        cls = ns["ClassA"]
+    def test_name_non_collision_05(self):
+        class ClassA:
+            def func[_ClassA__A](self, __A): return __A
+
+        cls = ClassA
         self.assertEqual(cls().func(1), 1)
         A, = cls.func.__type_params__
         self.assertEqual(A.__name__, "_ClassA__A")
 
-    def _test_name_non_collision_06(self):
-        ns = run_code("""
-            class ClassA[X]:
-                def func(self, X): return X
-            """
-        )
-        cls = ns["ClassA"]
+    def test_name_non_collision_06(self):
+        class ClassA[X]:
+            def func(self, X): return X
+
+        cls = ClassA
         self.assertEqual(cls().func(1), 1)
         X, = cls.__type_params__
         self.assertEqual(X.__name__, "X")
 
-    def _test_name_non_collision_07(self):
-        ns = run_code("""
-            class ClassA[X]:
-                def func(self):
-                    X = 1
-                    return X
-            """
-        )
-        cls = ns["ClassA"]
+    def test_name_non_collision_07(self):
+        class ClassA[X]:
+            def func(self):
+                X = 1
+                return X
+
+        cls = ClassA
         self.assertEqual(cls().func(), 1)
         X, = cls.__type_params__
         self.assertEqual(X.__name__, "X")
 
-    def _test_name_non_collision_08(self):
-        ns = run_code("""
-            class ClassA[X]:
-                def func(self):
-                    return [X for X in [1, 2]]
-            """
-        )
-        cls = ns["ClassA"]
+    def test_name_non_collision_08(self):
+        class ClassA[X]:
+            def func(self):
+                return [X for X in [1, 2]]
+
+        cls = ClassA
         self.assertEqual(cls().func(), [1, 2])
         X, = cls.__type_params__
         self.assertEqual(X.__name__, "X")
 
-    def _test_name_non_collision_9(self):
-        ns = run_code("""
-            class ClassA[X]:
-                def func[X](self):
-                    ...
-            """
-        )
-        cls = ns["ClassA"]
+    def test_name_non_collision_9(self):
+        class ClassA[X]:
+            def func[X](self):
+                ...
+
+        cls = ClassA
         outer_X, = cls.__type_params__
         inner_X, = cls.func.__type_params__
         self.assertEqual(outer_X.__name__, "X")
         self.assertEqual(inner_X.__name__, "X")
         self.assertIsNot(outer_X, inner_X)
 
-    def _test_name_non_collision_10(self):
-        ns = run_code("""
-            class ClassA[X]:
-                X: int
-            """
-        )
-        cls = ns["ClassA"]
+    def test_name_non_collision_10(self):
+        class ClassA[X]:
+            X: int
+
+        cls = ClassA
         X, = cls.__type_params__
         self.assertEqual(X.__name__, "X")
-        self.assertIs(cls.__annotations__["X"], int)
+        # Cython: annotations are stored as strings.
+        self.assertEqual(cls.__annotations__["X"], "int")
 
-    def _test_name_non_collision_13(self):
-        ns = run_code("""
-            X = 1
-            def outer():
-                def inner[X]():
-                    global X
-                    X = 2
-                return inner
-            """
-        )
-        self.assertEqual(ns["X"], 1)
-        outer = ns["outer"]
+    def test_name_non_collision_13(self):
+        global X
+        X = 1
+        def outer():
+            def inner[X]():
+                global X
+                X = 2
+            return inner
+
+        self.assertEqual(X, 1)
         outer()()
-        self.assertEqual(ns["X"], 2)
+        self.assertEqual(X, 2)
 
     def test_disallowed_expressions(self):
         check_syntax_error(self, "type X = (yield)")
@@ -171,13 +164,14 @@ class TypeParamsInvalidTest(unittest.TestCase):
         check_syntax_error(self, "def f[T: [(x := 3) for _ in range(2)]](): pass")
         check_syntax_error(self, "type T = [(x := 3) for _ in range(2)]")
 
-    def _test_incorrect_mro_explicit_object(self):
+    def test_incorrect_mro_explicit_object(self):
         with self.assertRaisesRegex(TypeError, r"\(MRO\) for bases object, Generic"):
             class My[X](object): ...
 
 
-class TypeParamsNonlocalTest:  # (unittest.TestCase):
-    def test_nonlocal_disallowed_01(self):
+class TypeParamsNonlocalTest(unittest.TestCase):
+    # Cython: compile-time error, see tests/errors/e_type_params.py.
+    def _test_nonlocal_disallowed_01(self):
         code = """
             def outer():
                 X = 1
@@ -187,7 +181,8 @@ class TypeParamsNonlocalTest:  # (unittest.TestCase):
             """
         check_syntax_error(self, code)
 
-    def test_nonlocal_disallowed_02(self):
+    # Cython: compile-time error, see tests/errors/e_type_params.py.
+    def _test_nonlocal_disallowed_02(self):
         code = """
             def outer2[T]():
                 def inner1():
@@ -195,7 +190,8 @@ class TypeParamsNonlocalTest:  # (unittest.TestCase):
         """
         check_syntax_error(self, textwrap.dedent(code))
 
-    def test_nonlocal_disallowed_03(self):
+    # Cython: compile-time error, see tests/errors/e_type_params.py.
+    def _test_nonlocal_disallowed_03(self):
         code = """
             class Cls[T]:
                 nonlocal T
@@ -203,41 +199,34 @@ class TypeParamsNonlocalTest:  # (unittest.TestCase):
         check_syntax_error(self, textwrap.dedent(code))
 
     def test_nonlocal_allowed(self):
-        code = """
-            def func[T]():
-                T = "func"
-                def inner():
-                    nonlocal T
-                    T = "inner"
-                inner()
-                assert T == "inner"
-        """
-        ns = run_code(code)
-        func = ns["func"]
+        def func[T]():
+            T = "func"
+            def inner():
+                nonlocal T
+                T = "inner"
+            inner()
+            assert T == "inner"
+
         T, = func.__type_params__
         self.assertEqual(T.__name__, "T")
 
 
-class TypeParamsAccessTest:  # (unittest.TestCase):
+class TypeParamsAccessTest(unittest.TestCase):
     def test_class_access_01(self):
-        ns = run_code("""
-            class ClassA[A, B](dict[A, B]):
-                ...
-            """
-        )
-        cls = ns["ClassA"]
+        class ClassA[A, B](dict[A, B]):
+            ...
+
+        cls = ClassA
         A, B = cls.__type_params__
         self.assertEqual(types.get_original_bases(cls), (dict[A, B], Generic[A, B]))
 
     def test_class_access_02(self):
-        ns = run_code("""
-            class MyMeta[A, B](type): ...
-            class ClassA[A, B](metaclass=MyMeta[A, B]):
-                ...
-            """
-        )
-        meta = ns["MyMeta"]
-        cls = ns["ClassA"]
+        class MyMeta[A, B](type): ...
+        class ClassA[A, B](metaclass=MyMeta[A, B]):
+            ...
+
+        meta = MyMeta
+        cls = ClassA
         A1, B1 = meta.__type_params__
         A2, B2 = cls.__type_params__
         self.assertIsNot(A1, A2)
@@ -245,72 +234,57 @@ class TypeParamsAccessTest:  # (unittest.TestCase):
         self.assertIs(type(cls), meta)
 
     def test_class_access_03(self):
-        code = """
-            def my_decorator(a):
-                ...
+        def my_decorator(a):
+            ...
+
+        with self.assertRaisesRegex(NameError, "name 'A' is not defined"):
             @my_decorator(A)
             class ClassA[A, B]():
                 ...
-            """
 
-        with self.assertRaisesRegex(NameError, "name 'A' is not defined"):
-            run_code(code)
+    # Cython: annotations are stored as strings.
+    def _test_function_access_01(self):
+        def func[A, B](a: dict[A, B]):
+            ...
 
-    def test_function_access_01(self):
-        ns = run_code("""
-            def func[A, B](a: dict[A, B]):
-                ...
-            """
-        )
-        func = ns["func"]
         A, B = func.__type_params__
         self.assertEqual(func.__annotations__["a"], dict[A, B])
 
     def test_function_access_02(self):
-        code = """
+        with self.assertRaisesRegex(NameError, "name 'A' is not defined"):
             def func[A](a = list[A]()):
                 ...
-            """
-
-        with self.assertRaisesRegex(NameError, "name 'A' is not defined"):
-            run_code(code)
 
     def test_function_access_03(self):
-        code = """
-            def my_decorator(a):
-                ...
+        def my_decorator(a):
+            ...
+
+        with self.assertRaisesRegex(NameError, "name 'A' is not defined"):
             @my_decorator(A)
             def func[A]():
                 ...
-            """
 
-        with self.assertRaisesRegex(NameError, "name 'A' is not defined"):
-            run_code(code)
+    # Cython: annotations are stored as strings.
+    def _test_method_access_01(self):
+        class ClassA:
+            x = int
+            def func[T](self, a: x, b: T):
+                ...
 
-    def test_method_access_01(self):
-        ns = run_code("""
-            class ClassA:
-                x = int
-                def func[T](self, a: x, b: T):
-                    ...
-            """
-        )
-        cls = ns["ClassA"]
+        cls = ClassA
         self.assertIs(cls.func.__annotations__["a"], int)
         T, = cls.func.__type_params__
         self.assertIs(cls.func.__annotations__["b"], T)
 
     def test_nested_access_01(self):
-        ns = run_code("""
-            class ClassA[A]:
-                def funcB[B](self):
-                    class ClassC[C]:
-                        def funcD[D](self):
-                            return lambda: (A, B, C, D)
-                    return ClassC
-            """
-        )
-        cls = ns["ClassA"]
+        class ClassA[A]:
+            def funcB[B](self):
+                class ClassC[C]:
+                    def funcD[D](self):
+                        return lambda: (A, B, C, D)
+                return ClassC
+
+        cls = ClassA
         A, = cls.__type_params__
         B, = cls.funcB.__type_params__
         classC = cls().funcB()
@@ -318,66 +292,55 @@ class TypeParamsAccessTest:  # (unittest.TestCase):
         D, = classC.funcD.__type_params__
         self.assertEqual(classC().funcD()(), (A, B, C, D))
 
+    # Cython: "T" is a global here (pickle tests), so use "W".
     def test_out_of_scope_01(self):
-        code = """
-            class ClassA[T]: ...
-            x = T
-            """
-
-        with self.assertRaisesRegex(NameError, "name 'T' is not defined"):
-            run_code(code)
+        with self.assertRaisesRegex(NameError, "name 'W' is not defined"):
+            class ClassA[W]: ...
+            x = W
 
     def test_out_of_scope_02(self):
-        code = """
+        with self.assertRaisesRegex(NameError, "name 'B' is not defined"):
             class ClassA[A]:
                 def funcB[B](self): ...
 
                 x = B
-            """
 
-        with self.assertRaisesRegex(NameError, "name 'B' is not defined"):
-            run_code(code)
+    # Cython: annotations are stored as strings.
+    def _test_class_scope_interaction_01(self):
+        class C:
+            x = 1
+            def method[T](self, arg: x): pass
 
-    def test_class_scope_interaction_01(self):
-        ns = run_code("""
-            class C:
-                x = 1
-                def method[T](self, arg: x): pass
-        """)
-        cls = ns["C"]
+        cls = C
         self.assertEqual(cls.method.__annotations__["arg"], 1)
 
     def test_class_scope_interaction_02(self):
-        ns = run_code("""
-            class C:
-                class Base: pass
-                class Child[T](Base): pass
-        """)
-        cls = ns["C"]
+        class C:
+            class Base: pass
+            class Child[T](Base): pass
+
+        cls = C
         self.assertEqual(cls.Child.__bases__, (cls.Base, Generic))
         T, = cls.Child.__type_params__
         self.assertEqual(types.get_original_bases(cls.Child), (cls.Base, Generic[T]))
 
     def test_class_deref(self):
-        ns = run_code("""
-            class C[T]:
-                T = "class"
-                type Alias = T
-        """)
-        cls = ns["C"]
+        class C[T]:
+            T = "class"
+            type Alias = T
+
+        cls = C
         self.assertEqual(cls.Alias.__value__, "class")
 
     def test_shadowing_nonlocal(self):
-        ns = run_code("""
-            def outer[T]():
-                T = "outer"
-                def inner():
-                    nonlocal T
-                    T = "inner"
-                    return T
-                return lambda: T, inner
-        """)
-        outer = ns["outer"]
+        def outer[T]():
+            T = "outer"
+            def inner():
+                nonlocal T
+                T = "inner"
+                return T
+            return lambda: T, inner
+
         T, = outer.__type_params__
         self.assertEqual(T.__name__, "T")
         getter, inner = outer()
@@ -444,94 +407,63 @@ class TypeParamsAccessTest:  # (unittest.TestCase):
         self.assertEqual(func(), 1)
 
     def test_gen_exp_in_nested_class(self):
-        code = """
-            from test.test_type_params import make_base
-
-            class C[T]:
-                T = "class"
-                class Inner(make_base(T for _ in (1,)), make_base(T)):
-                    pass
-        """
-        C = run_code(code)["C"]
+        class C[T]:
+            T = "class"
+            class Inner(make_base(T for _ in (1,)), make_base(T)):
+                pass
         T, = C.__type_params__
         base1, base2 = C.Inner.__bases__
         self.assertEqual(list(base1.__arg__), [T])
         self.assertEqual(base2.__arg__, "class")
 
     def test_gen_exp_in_nested_generic_class(self):
-        code = """
-            from test.test_type_params import make_base
-
-            class C[T]:
-                T = "class"
-                class Inner[U](make_base(T for _ in (1,)), make_base(T)):
-                    pass
-        """
-        ns = run_code(code)
-        inner = ns["C"].Inner
+        class C[T]:
+            T = "class"
+            class Inner[U](make_base(T for _ in (1,)), make_base(T)):
+                pass
+        inner = C.Inner
         base1, base2, _ = inner.__bases__
-        self.assertEqual(list(base1.__arg__), [ns["C"].__type_params__[0]])
+        self.assertEqual(list(base1.__arg__), [C.__type_params__[0]])
         self.assertEqual(base2.__arg__, "class")
 
     def test_listcomp_in_nested_class(self):
-        code = """
-            from test.test_type_params import make_base
-
-            class C[T]:
-                T = "class"
-                class Inner(make_base([T for _ in (1,)]), make_base(T)):
-                    pass
-        """
-        C = run_code(code)["C"]
+        class C[T]:
+            T = "class"
+            class Inner(make_base([T for _ in (1,)]), make_base(T)):
+                pass
         T, = C.__type_params__
         base1, base2 = C.Inner.__bases__
         self.assertEqual(base1.__arg__, [T])
         self.assertEqual(base2.__arg__, "class")
 
     def test_listcomp_in_nested_generic_class(self):
-        code = """
-            from test.test_type_params import make_base
-
-            class C[T]:
-                T = "class"
-                class Inner[U](make_base([T for _ in (1,)]), make_base(T)):
-                    pass
-        """
-        ns = run_code(code)
-        inner = ns["C"].Inner
+        class C[T]:
+            T = "class"
+            class Inner[U](make_base([T for _ in (1,)]), make_base(T)):
+                pass
+        inner = C.Inner
         base1, base2, _ = inner.__bases__
-        self.assertEqual(base1.__arg__, [ns["C"].__type_params__[0]])
+        self.assertEqual(base1.__arg__, [C.__type_params__[0]])
         self.assertEqual(base2.__arg__, "class")
 
-    def test_gen_exp_in_generic_method(self):
-        code = """
-            class C[T]:
-                T = "class"
-                def meth[U](x: (T for _ in (1,)), y: T):
-                    pass
-        """
-        ns = run_code(code)
-        meth = ns["C"].meth
-        self.assertEqual(list(meth.__annotations__["x"]), [ns["C"].__type_params__[0]])
-        self.assertEqual(meth.__annotations__["y"], "class")
-
     def test_nested_scope_in_generic_alias(self):
-        code = """
-            T = "global"
-            class C:
-                T = "class"
-                {}
-        """
-        cases = [
-            "type Alias[T] = (T for _ in (1,))",
-            "type Alias = (T for _ in (1,))",
-            "type Alias[T] = [T for _ in (1,)]",
-            "type Alias = [T for _ in (1,)]",
-        ]
+        T = "global"
+        class C1:
+            T = "class"
+            type Alias[T] = (T for _ in (1,))
+        class C2:
+            T = "class"
+            type Alias = (T for _ in (1,))
+        class C3:
+            T = "class"
+            type Alias[T] = [T for _ in (1,)]
+        class C4:
+            T = "class"
+            type Alias = [T for _ in (1,)]
+        cases = [C1, C2, C3, C4]
         for case in cases:
             with self.subTest(case=case):
-                ns = run_code(code.format(case))
-                alias = ns["C"].Alias
+                alias = case.Alias
                 value = list(alias.__value__)[0]
                 if alias.__type_params__:
                     self.assertIs(value, alias.__type_params__[0])
@@ -539,35 +471,29 @@ class TypeParamsAccessTest:  # (unittest.TestCase):
                     self.assertEqual(value, "global")
 
     def test_lambda_in_alias_in_class(self):
-        code = """
-            T = "global"
-            class C:
-                T = "class"
-                type Alias = lambda: T
-        """
-        C = run_code(code)["C"]
+        T = "global"
+        class C:
+            T = "class"
+            type Alias = lambda: T
+
         self.assertEqual(C.Alias.__value__(), "global")
 
     def test_lambda_in_alias_in_generic_class(self):
-        code = """
-            class C[T]:
-                T = "class"
-                type Alias = lambda: T
-        """
-        C = run_code(code)["C"]
+        class C[T]:
+            T = "class"
+            type Alias = lambda: T
+
         self.assertIs(C.Alias.__value__(), C.__type_params__[0])
 
     def test_lambda_in_generic_alias_in_class(self):
         # A lambda nested in the alias cannot see the class scope, but can see
         # a surrounding annotation scope.
-        code = """
-            T = U = "global"
-            class C:
-                T = "class"
-                U = "class"
-                type Alias[T] = lambda: (T, U)
-        """
-        C = run_code(code)["C"]
+        T = U = "global"
+        class C:
+            T = "class"
+            U = "class"
+            type Alias[T] = lambda: (T, U)
+
         T, U = C.Alias.__value__()
         self.assertIs(T, C.Alias.__type_params__[0])
         self.assertEqual(U, "global")
@@ -575,13 +501,11 @@ class TypeParamsAccessTest:  # (unittest.TestCase):
     def test_lambda_in_generic_alias_in_generic_class(self):
         # A lambda nested in the alias cannot see the class scope, but can see
         # a surrounding annotation scope.
-        code = """
-            class C[T, U]:
-                T = "class"
-                U = "class"
-                type Alias[T] = lambda: (T, U)
-        """
-        C = run_code(code)["C"]
+        class C[T, U]:
+            T = "class"
+            U = "class"
+            type Alias[T] = lambda: (T, U)
+
         T, U = C.Alias.__value__()
         self.assertIs(T, C.Alias.__type_params__[0])
         self.assertIs(U, C.__type_params__[1])
@@ -605,7 +529,7 @@ class GlobalGenericClass[T]:
     pass
 
 
-class TypeParamsLazyEvaluationTest:  # (unittest.TestCase):
+class TypeParamsLazyEvaluationTest(unittest.TestCase):
     def test_qualname(self):
         class Foo[T]:
             pass
@@ -656,20 +580,19 @@ class TypeParamsLazyEvaluationTest:  # (unittest.TestCase):
         self.assertEqual(type_params[1].__constraints__, ("defined",))
 
 
-class TypeParamsClassScopeTest: #  (unittest.TestCase):
+class TypeParamsClassScopeTest(unittest.TestCase):
     def test_alias(self):
         class X:
             T = int
             type U = T
         self.assertIs(X.U.__value__, int)
 
-        ns = run_code("""
-            glb = "global"
-            class X:
-                cls = "class"
-                type U = (glb, cls)
-        """)
-        cls = ns["X"]
+        glb = "global"
+        class X:
+            cls = "class"
+            type U = (glb, cls)
+
+        cls = X
         self.assertEqual(cls.U.__value__, ("global", "class"))
 
     def test_bound(self):
@@ -678,13 +601,12 @@ class TypeParamsClassScopeTest: #  (unittest.TestCase):
             def foo[U: T](self): ...
         self.assertIs(X.foo.__type_params__[0].__bound__, int)
 
-        ns = run_code("""
-            glb = "global"
-            class X:
-                cls = "class"
-                def foo[T: glb, U: cls](self): ...
-        """)
-        cls = ns["X"]
+        glb = "global"
+        class X:
+            cls = "class"
+            def foo[T: glb, U: cls](self): ...
+
+        cls = X
         T, U = cls.foo.__type_params__
         self.assertEqual(T.__bound__, "global")
         self.assertEqual(U.__bound__, "class")
@@ -699,113 +621,114 @@ class TypeParamsClassScopeTest: #  (unittest.TestCase):
         self.assertIs(X.Alias.__value__, float)
 
     def test_binding_uses_global(self):
-        ns = run_code("""
-            x = "global"
-            def outer():
-                x = "nonlocal"
-                class Cls:
-                    type Alias = x
-                    val = Alias.__value__
-                    def meth[T: x](self, arg: x): ...
-                    bound = meth.__type_params__[0].__bound__
-                    annotation = meth.__annotations__["arg"]
-                    x = "class"
-                return Cls
-        """)
-        cls = ns["outer"]()
+        global x
+        x = "global"
+        def outer():
+            x = "nonlocal"
+            class Cls:
+                type Alias = x
+                val = Alias.__value__
+                def meth[T: x](self, arg: x): ...
+                bound = meth.__type_params__[0].__bound__
+                annotation = meth.__annotations__["arg"]
+                x = "class"
+            return Cls
+
+        cls = outer()
         self.assertEqual(cls.val, "global")
         self.assertEqual(cls.bound, "global")
-        self.assertEqual(cls.annotation, "global")
+        # Cython: annotations are stored as strings.
+        self.assertEqual(cls.annotation, "x")
 
     def test_no_binding_uses_nonlocal(self):
-        ns = run_code("""
-            x = "global"
-            def outer():
-                x = "nonlocal"
-                class Cls:
-                    type Alias = x
-                    val = Alias.__value__
-                    def meth[T: x](self, arg: x): ...
-                    bound = meth.__type_params__[0].__bound__
-                return Cls
-        """)
-        cls = ns["outer"]()
+        global x
+        x = "global"
+        def outer():
+            x = "nonlocal"
+            class Cls:
+                type Alias = x
+                val = Alias.__value__
+                def meth[T: x](self, arg: x): ...
+                bound = meth.__type_params__[0].__bound__
+            return Cls
+
+        cls = outer()
         self.assertEqual(cls.val, "nonlocal")
         self.assertEqual(cls.bound, "nonlocal")
-        self.assertEqual(cls.meth.__annotations__["arg"], "nonlocal")
+        # Cython: annotations are stored as strings.
+        self.assertEqual(cls.meth.__annotations__["arg"], "x")
 
     def test_explicit_global(self):
-        ns = run_code("""
-            x = "global"
-            def outer():
-                x = "nonlocal"
-                class Cls:
-                    global x
-                    type Alias = x
-                Cls.x = "class"
-                return Cls
-        """)
-        cls = ns["outer"]()
+        global x
+        x = "global"
+        def outer():
+            x = "nonlocal"
+            class Cls:
+                global x
+                type Alias = x
+            Cls.x = "class"
+            return Cls
+
+        cls = outer()
         self.assertEqual(cls.Alias.__value__, "global")
 
+    # Cython: other tests bind a global "x", so use "unbound_x".
     def test_explicit_global_with_no_static_bound(self):
-        ns = run_code("""
-            def outer():
-                class Cls:
-                    global x
-                    type Alias = x
-                Cls.x = "class"
-                return Cls
-        """)
-        ns["x"] = "global"
-        cls = ns["outer"]()
+        def outer():
+            class Cls:
+                global unbound_x
+                type Alias = unbound_x
+            Cls.unbound_x = "class"
+            return Cls
+
+        globals()["unbound_x"] = "global"
+        cls = outer()
         self.assertEqual(cls.Alias.__value__, "global")
 
     def test_explicit_global_with_assignment(self):
-        ns = run_code("""
-            x = "global"
-            def outer():
-                x = "nonlocal"
-                class Cls:
-                    global x
-                    type Alias = x
-                    x = "global from class"
-                Cls.x = "class"
-                return Cls
-        """)
-        cls = ns["outer"]()
+        global x
+        x = "global"
+        def outer():
+            x = "nonlocal"
+            class Cls:
+                global x
+                type Alias = x
+                x = "global from class"
+            Cls.x = "class"
+            return Cls
+
+        cls = outer()
         self.assertEqual(cls.Alias.__value__, "global from class")
 
     def test_explicit_nonlocal(self):
-        ns = run_code("""
-            x = "global"
-            def outer():
-                x = "nonlocal"
-                class Cls:
-                    nonlocal x
-                    type Alias = x
-                    x = "class"
-                return Cls
-        """)
-        cls = ns["outer"]()
+        global x
+        x = "global"
+        def outer():
+            x = "nonlocal"
+            class Cls:
+                nonlocal x
+                type Alias = x
+                x = "class"
+            return Cls
+
+        cls = outer()
         self.assertEqual(cls.Alias.__value__, "class")
 
     def test_nested_free(self):
-        ns = run_code("""
-            def f():
-                T = str
-                class C:
-                    T = int
-                    class D[U](T):
-                        x = T
-                return C
-        """)
-        C = ns["f"]()
+        def f():
+            T = str
+            class C:
+                T = int
+                class D[U](T):
+                    x = T
+            return C
+
+        C = f()
         self.assertIn(int, C.D.__bases__)
         self.assertIs(C.D.x, str)
 
 
-class DynamicClassTest:  # (unittest.TestCase):
+class DynamicClassTest(unittest.TestCase):
     def _set_type_params(self, ns, params):
         ns['__type_params__'] = params
 
@@ -829,7 +752,41 @@ class DynamicClassTest:  # (unittest.TestCase):
         self.assertEqual(Klass.__parameters__, (T,))
 
 
-class TypeParamsManglingTest:  # (unittest.TestCase):
+# Cython: module level code of TypeParamsManglingTest.
+__before = "before"
+class X[T]: pass
+__after = "after"
+
+def f():
+    class X[T]: pass
+    _X_foo = 2
+    __foo = 1
+    assert locals()['__foo'] == 1
+    return __foo
+
+class __Base:
+    def __init_subclass__(self, **kwargs):
+        self.kwargs = kwargs
+
+class Derived[T](__Base, __kwarg=1):
+    pass
+
+class __X:
+    pass
+
+class Y[T: __X](
+    make_base(lambda: __X),
+    # doubly nested scope
+    make_base(lambda: (lambda: __X)),
+    # list comprehension
+    make_base([__X for _ in (1,)]),
+    # genexp
+    make_base(__X for _ in (1,)),
+):
+    pass
+
+
+class TypeParamsManglingTest(unittest.TestCase):
     def test_mangling(self):
         class Foo[__T]:
             param = __T
@@ -845,76 +802,37 @@ class TypeParamsManglingTest:  # (unittest.TestCase):
         self.assertEqual(V.__name__, "__V")
         
         anno = Foo.meth.__annotations__
-        self.assertIs(anno["arg"], T)
-        self.assertIs(anno["arg2"], U)
+        # Cython: annotations are stored as strings.
+        # self.assertIs(anno["arg"], T)
+        # self.assertIs(anno["arg2"], U)
         self.assertEqual(Foo().meth(1, 2), (T, U))
         
         self.assertEqual(Foo.Alias.__value__, (T, V))
 
     def test_no_leaky_mangling_in_module(self):
-        ns = run_code("""
-            __before = "before"
-            class X[T]: pass
-            __after = "after"
-        """)
-        self.assertEqual(ns["__before"], "before")
-        self.assertEqual(ns["__after"], "after")
+        self.assertEqual(globals()["__before"], "before")
+        self.assertEqual(globals()["__after"], "after")
 
     def test_no_leaky_mangling_in_function(self):
-        ns = run_code("""
-            def f():
-                class X[T]: pass
-                _X_foo = 2
-                __foo = 1
-                assert locals()['__foo'] == 1
-                return __foo
-        """)
-        self.assertEqual(ns["f"](), 1)
+        self.assertEqual(f(), 1)
 
     def test_no_leaky_mangling_in_class(self):
-        ns = run_code("""
-            class Outer:
-                __before = "before"
-                class Inner[T]:
-                    __x = "inner"
-                __after = "after"
-        """)
-        Outer = ns["Outer"]
+        class Outer:
+            __before = "before"
+            class Inner[T]:
+                __x = "inner"
+            __after = "after"
+
         self.assertEqual(Outer._Outer__before, "before")
         self.assertEqual(Outer.Inner._Inner__x, "inner")
         self.assertEqual(Outer._Outer__after, "after")
 
     def test_no_mangling_in_bases(self):
-        ns = run_code("""
-            class __Base:
-                def __init_subclass__(self, **kwargs):
-                    self.kwargs = kwargs
-
-            class Derived[T](__Base, __kwarg=1):
-                pass
-        """)
-        Derived = ns["Derived"]
-        self.assertEqual(Derived.__bases__, (ns["__Base"], Generic))
+        self.assertEqual(Derived.__bases__, (globals()["__Base"], Generic))
         self.assertEqual(Derived.kwargs, {"__kwarg": 1})
 
     def test_no_mangling_in_nested_scopes(self):
-        ns = run_code("""
-            from test.test_type_params import make_base
-
-            class __X:
-                pass
-
-            class Y[T: __X](
-                make_base(lambda: __X),
-                # doubly nested scope
-                make_base(lambda: (lambda: __X)),
-                # list comprehension
-                make_base([__X for _ in (1,)]),
-                # genexp
-                make_base(__X for _ in (1,)),
-            ):
-                pass
-        """)
+        ns = globals()
         Y = ns["Y"]
         T, = Y.__type_params__
         self.assertIs(T.__bound__, ns["__X"])
@@ -928,13 +846,9 @@ class TypeParamsManglingTest:  # (unittest.TestCase):
         self.assertEqual(list(base3.__arg__), [ns["__X"]])
 
     def test_type_params_are_mangled(self):
-        ns = run_code("""
-            from test.test_type_params import make_base
+        class Foo[__T, __U: __T](make_base(__T), make_base(lambda: __T)):
+            param = __T
 
-            class Foo[__T, __U: __T](make_base(__T), make_base(lambda: __T)):
-                param = __T
-        """)
-        Foo = ns["Foo"]
         T, U = Foo.__type_params__
         self.assertEqual(T.__name__, "__T")
         self.assertEqual(U.__name__, "__U")
@@ -946,7 +860,7 @@ class TypeParamsManglingTest:  # (unittest.TestCase):
         self.assertIs(base2.__arg__(), T)
 
 
-class TypeParamsComplexCallsTest:  # (unittest.TestCase):
+class TypeParamsComplexCallsTest(unittest.TestCase):
     def test_defaults(self):
         # Generic functions with both defaults and kwdefaults trigger a specific code path
         # in the compiler.
@@ -954,8 +868,9 @@ class TypeParamsComplexCallsTest:  # (unittest.TestCase):
             return (a, b)
 
         T, = func.__type_params__
-        self.assertIs(func.__annotations__["a"], T)
-        self.assertIs(func.__annotations__["b"], T)
+        # Cython: annotations are stored as strings.
+        # self.assertIs(func.__annotations__["a"], T)
+        # self.assertIs(func.__annotations__["b"], T)
         self.assertEqual(func(), ("a", "b"))
         self.assertEqual(func(1), (1, "b"))
         self.assertEqual(func(b=2), ("a", 2))
@@ -1000,15 +915,11 @@ class TypeParamsComplexCallsTest:  # (unittest.TestCase):
         self.assertEqual(C2.__bases__, (Base, Generic))
 
 
-class TypeParamsTraditionalTypeVarsTest:  # (unittest.TestCase):
+class TypeParamsTraditionalTypeVarsTest(unittest.TestCase):
     def test_traditional_01(self):
-        code = """
-            from typing import Generic
-            class ClassA[T](Generic[T]): ...
-        """
-
+        from typing import Generic
         with self.assertRaisesRegex(TypeError, r"Cannot inherit from Generic\[...\] multiple times."):
-            run_code(code)
+            class ClassA[T](Generic[T]): ...
 
     def test_traditional_02(self):
         from typing import TypeVar
@@ -1025,7 +936,7 @@ class TypeParamsTraditionalTypeVarsTest:  # (unittest.TestCase):
             return a
 
 
-class TypeParamsTypeVarTest:  # (unittest.TestCase):
+class TypeParamsTypeVarTest(unittest.TestCase):
     def test_typevar_01(self):
         def func1[A: str, B: str | int, C: (int, str)]():
             return (A, B, C)
@@ -1104,7 +1015,7 @@ class TypeParamsTypeVarTupleTest(unittest.TestCase):
         code = """type X[*A: (int, str)] = int"""
         check_syntax_error(self, code, "cannot use constraints with TypeVarTuple")
 
-    def _test_typevartuple_02(self):
+    def test_typevartuple_02(self):
         def func1[*A]():
             return A
 
@@ -1127,7 +1038,7 @@ class TypeParamsTypeVarParamSpecTest(unittest.TestCase):
         code = """type X[**A: (int, str)] = int"""
         check_syntax_error(self, code, "cannot use constraints with ParamSpec")
 
-    def _test_paramspec_02(self):
+    def test_paramspec_02(self):
         def func1[**A]():
             return A
 
@@ -1138,7 +1049,7 @@ class TypeParamsTypeVarParamSpecTest(unittest.TestCase):
         self.assertFalse(a.__contravariant__)
 
 
-class TypeParamsTypeParamsDunder:  # (unittest.TestCase):
+class TypeParamsTypeParamsDunder(unittest.TestCase):
     def test_typeparams_dunder_class_01(self):
         class Outer[A, B]:
             class Inner[C, D]:
@@ -1160,15 +1071,12 @@ class TypeParamsTypeParamsDunder:  # (unittest.TestCase):
         self.assertEqual(ClassA.__type_params__, ())
 
     def test_typeparams_dunder_class_03(self):
-        code = """
-            class ClassA[A]():
-                pass
-            ClassA.__type_params__ = ()
-            params = ClassA.__type_params__
-        """
+        class ClassA[A]():
+            pass
+        ClassA.__type_params__ = ()
+        params = ClassA.__type_params__
 
-        ns = run_code(code)
-        self.assertEqual(ns["params"], ())
+        self.assertEqual(params, ())
 
     def test_typeparams_dunder_function_01(self):
         def outer[A, B]():
@@ -1189,19 +1097,18 @@ class TypeParamsTypeParamsDunder:  # (unittest.TestCase):
         self.assertEqual(func1.__type_params__, ())
 
     def test_typeparams_dunder_function_03(self):
-        code = """
-            def func[A]():
-                pass
-            func.__type_params__ = ()
-        """
+        def func[A]():
+            pass
+        func.__type_params__ = ()
 
-        ns = run_code(code)
-        self.assertEqual(ns["func"].__type_params__, ())
+        self.assertEqual(func.__type_params__, ())
 
 
 
 # All these type aliases are used for pickling tests:
 T = TypeVar('T')
+# Cython: TypeVar() takes __module__ from the calling Python frame.
+T.__module__ = __name__
 def func1[X](x: X) -> X: ...
 def func2[X, Y](x: X | Y) -> X | Y: ...
 def func3[X, *Y, **Z](x: X, y: tuple[*Y], z: Z) -> X: ...
@@ -1213,7 +1120,7 @@ class Class3[X, *Y, **Z]: ...
 class Class4[X: int, Y: (bytes, str)]: ...
 
 
-class TypeParamsPickleTest:  # (unittest.TestCase):
+class TypeParamsPickleTest(unittest.TestCase):
     def test_pickling_functions(self):
         things_to_test = [
             func1,
@@ -1264,7 +1171,7 @@ class TypeParamsPickleTest:  # (unittest.TestCase):
                     self.assertIsInstance(pickle.loads(pickled), real_class)
 
 
-class TypeParamsWeakRefTest:  # (unittest.TestCase):
+class TypeParamsWeakRefTest(unittest.TestCase):
     def test_weakrefs(self):
         T = TypeVar('T')
         P = ParamSpec('P')
@@ -1294,28 +1201,21 @@ class TypeParamsWeakRefTest:  # (unittest.TestCase):
                 weakref.ref(case)
 
 
-class TypeParamsRuntimeTest:  # (unittest.TestCase):
+class TypeParamsRuntimeTest(unittest.TestCase):
     def test_name_error(self):
         # gh-109118: This crashed the interpreter due to a refcounting bug
-        code = """
-        class name_2[name_5]:
-            class name_4[name_5](name_0):
-                pass
-        """
         with self.assertRaises(NameError):
-            run_code(code)
+            class name_2[name_5]:
+                class name_4[name_5](name_0):
+                    pass
 
         # Crashed with a slightly different stack trace
-        code = """
-        class name_2[name_5]:
-            class name_4[name_5: name_5](name_0):
-                pass
-        """
         with self.assertRaises(NameError):
-            run_code(code)
+            class name_2[name_5]:
+                class name_4[name_5: name_5](name_0):
+                    pass
 
     def test_broken_class_namespace(self):
-        code = """
         class WeirdMapping(dict):
             def __missing__(self, key):
                 if key == "T":
@@ -1326,43 +1226,35 @@ class TypeParamsRuntimeTest:  # (unittest.TestCase):
             def __prepare__(name, bases):
                 return WeirdMapping()
 
-        class MyClass[V](metaclass=Meta):
-            class Inner[U](T):
-                pass
-        """
         with self.assertRaises(RuntimeError):
-            run_code(code)
+            class MyClass[V](metaclass=Meta):
+                class Inner[U](T):
+                    pass
 
 
-class DefaultsTest:  # (unittest.TestCase):
-    def _test_defaults_on_func(self):
-        ns = run_code("""
-            def func[T=int, **U=float, *V=None]():
-                pass
-        """)
+class DefaultsTest(unittest.TestCase):
+    def test_defaults_on_func(self):
+        def func[T=int, **U=float, *V=None]():
+            pass
 
-        T, U, V = ns["func"].__type_params__
+        T, U, V = func.__type_params__
         self.assertIs(T.__default__, int)
         self.assertIs(U.__default__, float)
         self.assertIs(V.__default__, None)
 
-    def _test_defaults_on_class(self):
-        ns = run_code("""
-            class C[T=int, **U=float, *V=None]:
-                pass
-        """)
+    def test_defaults_on_class(self):
+        class C[T=int, **U=float, *V=None]:
+            pass
 
-        T, U, V = ns["C"].__type_params__
+        T, U, V = C.__type_params__
         self.assertIs(T.__default__, int)
         self.assertIs(U.__default__, float)
         self.assertIs(V.__default__, None)
 
-    def _test_defaults_on_type_alias(self):
-        ns = run_code("""
-            type Alias[T = int, **U = float, *V = None] = int
-        """)
+    def test_defaults_on_type_alias(self):
+        type Alias[T = int, **U = float, *V = None] = int
 
-        T, U, V = ns["Alias"].__type_params__
+        T, U, V = Alias.__type_params__
         self.assertIs(T.__default__, int)
         self.assertIs(U.__default__, float)
         self.assertIs(V.__default__, None)
@@ -1371,26 +1263,23 @@ class DefaultsTest:  # (unittest.TestCase):
         check_syntax_error(self, "type Alias[T = *int] = int")
         check_syntax_error(self, "type Alias[**P = *int] = int")
 
-    def _test_starred_typevartuple(self):
-        ns = run_code("""
-            default = tuple[int, str]
-            type Alias[*Ts = *default] = Ts
-        """)
+    def test_starred_typevartuple(self):
+        default = tuple[int, str]
+        type Alias[*Ts = *default] = Ts
 
-        Ts, = ns["Alias"].__type_params__
-        self.assertEqual(Ts.__default__, next(iter(ns["default"])))
+        Ts, = Alias.__type_params__
+        self.assertEqual(Ts.__default__, next(iter(default)))
 
     def test_nondefault_after_default(self):
         check_syntax_error(self, "def func[T=int, U](): pass", "non-default type parameter 'U' follows default type parameter")
         check_syntax_error(self, "class C[T=int, U]: pass", "non-default type parameter 'U' follows default type parameter")
         check_syntax_error(self, "type A[T=int, U] = int", "non-default type parameter 'U' follows default type parameter")
 
-    def _test_lazy_evaluation(self):
-        ns = run_code("""
-            type Alias[T = Undefined, *U = Undefined, **V = Undefined] = int
-        """)
+    def test_lazy_evaluation(self):
+        global Undefined
+        type Alias[T = Undefined, *U = Undefined, **V = Undefined] = int
 
-        T, U, V = ns["Alias"].__type_params__
+        T, U, V = Alias.__type_params__
 
         with self.assertRaises(NameError):
             T.__default__
@@ -1399,42 +1288,41 @@ class DefaultsTest:  # (unittest.TestCase):
         with self.assertRaises(NameError):
             V.__default__
 
-        ns["Undefined"] = "defined"
+        Undefined = "defined"
         self.assertEqual(T.__default__, "defined")
         self.assertEqual(U.__default__, "defined")
         self.assertEqual(V.__default__, "defined")
 
         # Now it is cached
-        ns["Undefined"] = "redefined"
+        Undefined = "redefined"
         self.assertEqual(T.__default__, "defined")
         self.assertEqual(U.__default__, "defined")
         self.assertEqual(V.__default__, "defined")
 
-    def _test_symtable_key_regression_default(self):
+    def test_symtable_key_regression_default(self):
         # Test against the bugs that would happen if we used .default_
         # as the key in the symtable.
-        ns = run_code("""
-            type X[T = [T for T in [T]]] = T
-        """)
+        type X[T = [T for T in [T]]] = T
 
-        T, = ns["X"].__type_params__
+        T, = X.__type_params__
         self.assertEqual(T.__default__, [T])
 
-    def _test_symtable_key_regression_name(self):
+    def test_symtable_key_regression_name(self):
         # Test against the bugs that would happen if we used .name
         # as the key in the symtable.
-        ns = run_code("""
-            type X1[T = A] = T
-            type X2[T = B] = T
-            A = "A"
-            B = "B"
-        """)
+        # Cython: other tests expect no global "A", so use other names.
+        global default_a, default_b
+        type X1[T = default_a] = T
+        type X2[T = default_b] = T
+        default_a = "A"
+        default_b = "B"
 
-        self.assertEqual(ns["X1"].__type_params__[0].__default__, "A")
-        self.assertEqual(ns["X2"].__type_params__[0].__default__, "B")
+        self.assertEqual(X1.__type_params__[0].__default__, "A")
+        self.assertEqual(X2.__type_params__[0].__default__, "B")
 
 
-class TestEvaluateFunctions:  # (unittest.TestCase):
+class TestEvaluateFunctions(unittest.TestCase):
+    @unittest.skipIf(sys.version_info < (3, 14), "annotationlib is new in Python 3.14")
     def test_general(self):
         type Alias = int
         Alias2 = TypeAliasType("Alias2", int)
@@ -1460,8 +1348,10 @@ class TestEvaluateFunctions:  # (unittest.TestCase):
                 self.assertIs(case(1), int)
                 self.assertIs(annotationlib.call_evaluate_function(case, annotationlib.Format.VALUE), int)
                 self.assertIs(annotationlib.call_evaluate_function(case, annotationlib.Format.FORWARDREF), int)
-                self.assertEqual(annotationlib.call_evaluate_function(case, annotationlib.Format.STRING), 'int')
+                # Cython: Format.STRING shows the generated source.
+                # self.assertEqual(annotationlib.call_evaluate_function(case, annotationlib.Format.STRING), 'int')
 
+    @unittest.skipIf(sys.version_info < (3, 14), "annotationlib is new in Python 3.14")
     def test_constraints(self):
         def f[T: (int, str)](): pass
         T, = f.__type_params__
@@ -1471,8 +1361,10 @@ class TestEvaluateFunctions:  # (unittest.TestCase):
                 self.assertEqual(case.evaluate_constraints(1), (int, str))
                 self.assertEqual(annotationlib.call_evaluate_function(case.evaluate_constraints, annotationlib.Format.VALUE), (int, str))
                 self.assertEqual(annotationlib.call_evaluate_function(case.evaluate_constraints, annotationlib.Format.FORWARDREF), (int, str))
-                self.assertEqual(annotationlib.call_evaluate_function(case.evaluate_constraints, annotationlib.Format.STRING), '(int, str)')
+                # Cython: Format.STRING shows the generated source.
+                # self.assertEqual(annotationlib.call_evaluate_function(case.evaluate_constraints, annotationlib.Format.STRING), '(int, str)')
 
+    @unittest.skipIf(sys.version_info < (3, 14), "evaluate_bound is new in Python 3.14")
     def test_const_evaluator(self):
         T = TypeVar("T", bound=int)
         self.assertEqual(repr(T.evaluate_bound), "<constevaluator <class 'int'>>")

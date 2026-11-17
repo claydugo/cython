@@ -1,14 +1,12 @@
 # Modified slightly from CPython.
-# It's almost entirely a compile-only test here since Cython doesn't actually
-# handle this feature and so almost all tests are disabled
-# (mostly just by removing the unittest.TestCase base class).
+# Code that CPython runs through "run_code()" is inlined here so that Cython compiles it.
 
 import pickle
+import sys
 import types
 import unittest
 #from test.support import check_syntax_error, run_code
 #from test.typinganndata import mod_generics_cache
-run_code = mod_generics_cache = None
 from Cython.TestUtils import parse_python_code
 
 def check_syntax_error(testcase, code, errtext=''):
@@ -37,49 +35,43 @@ class TypeParamsInvalidTest(unittest.TestCase):
         check_syntax_error(self, 'type T[A, *A] = None', "duplicate type parameter 'A'")
         check_syntax_error(self, 'type T[*A, **A] = None', "duplicate type parameter 'A'")
 
-    def _test_name_non_collision_02(self):
-        ns = run_code("""type TA1[A] = lambda A: A""")
-        self.assertIsInstance(ns["TA1"], TypeAliasType)
-        self.assertTrue(callable(ns["TA1"].__value__))
-        self.assertEqual("arg", ns["TA1"].__value__("arg"))
+    def test_name_non_collision_02(self):
+        type TA1[A] = lambda A: A
+        self.assertIsInstance(TA1, TypeAliasType)
+        self.assertTrue(callable(TA1.__value__))
+        self.assertEqual("arg", TA1.__value__("arg"))
 
-    def _test_name_non_collision_03(self):
-        ns = run_code("""
-            class Outer[A]:
-                type TA1[A] = None
-            """
-        )
-        outer_A, = ns["Outer"].__type_params__
-        inner_A, = ns["Outer"].TA1.__type_params__
+    def test_name_non_collision_03(self):
+        class Outer[A]:
+            type TA1[A] = None
+
+        outer_A, = Outer.__type_params__
+        inner_A, = Outer.TA1.__type_params__
         self.assertIsNot(outer_A, inner_A)
 
 
-class TypeParamsAccessTest:  # (unittest.TestCase):
+class TypeParamsAccessTest(unittest.TestCase):
     def test_alias_access_01(self):
-        ns = run_code("type TA1[A, B] = dict[A, B]")
-        alias = ns["TA1"]
+        type TA1[A, B] = dict[A, B]
+        alias = TA1
         self.assertIsInstance(alias, TypeAliasType)
         self.assertEqual(alias.__type_params__, get_args(alias.__value__))
 
     def test_alias_access_02(self):
-        ns = run_code("""
-            type TA1[A, B] = TA1[A, B] | int
-            """
-        )
-        alias = ns["TA1"]
+        global TA1
+        type TA1[A, B] = TA1[A, B] | int
+        alias = TA1
         self.assertIsInstance(alias, TypeAliasType)
         A, B = alias.__type_params__
         self.assertEqual(alias.__value__, alias[A, B] | int)
 
     def test_alias_access_03(self):
-        ns = run_code("""
-            class Outer[A]:
-                def inner[B](self):
-                    type TA1[C] = TA1[A, B] | int
-                    return TA1
-            """
-        )
-        cls = ns["Outer"]
+        class Outer[A]:
+            def inner[B](self):
+                type TA1[C] = TA1[A, B] | int
+                return TA1
+
+        cls = Outer
         A, = cls.__type_params__
         B, = cls.inner.__type_params__
         alias = cls.inner(None)
@@ -91,7 +83,7 @@ class TypeParamsAccessTest:  # (unittest.TestCase):
         self.assertEqual(alias.__value__, alias[A, B] | int)
 
 
-class TypeParamsAliasValueTest:  # (unittest.TestCase):
+class TypeParamsAliasValueTest(unittest.TestCase):
     type TypeAliasInClass = dict
 
     def test_alias_value_01(self):
@@ -180,6 +172,7 @@ class TypeParamsAliasValueTest:  # (unittest.TestCase):
         ):
             setattr(TypeAliasLocal, '__name__', 'TA')
 
+    @unittest.skipIf(sys.version_info < (3, 15), "TypeAliasType.__qualname__ is new in Python 3.15")
     def test___qualname__(self):
         type TypeAliasLocal = GlobalTypeAlias
 
@@ -198,6 +191,7 @@ class TypeParamsAliasValueTest:  # (unittest.TestCase):
         ):
             setattr(TypeAliasLocal, '__qualname__', 'TA')
 
+    @unittest.skipIf(sys.version_info < (3, 15), "TypeAliasType.__qualname__ is new in Python 3.15")
     def test_repr(self):
         type Simple = int
         self.assertEqual(repr(Simple), Simple.__qualname__)
@@ -212,6 +206,7 @@ class TypeParamsAliasValueTest:  # (unittest.TestCase):
         self.assertEqual(repr(VeryGeneric[int, [VeryGeneric[int], list[str]]]),
                          f"{fullname}[int, [{fullname}[int], list[str]]]")
 
+    @unittest.skipIf(sys.version_info < (3, 15), "TypeAliasType.__qualname__ is new in Python 3.15")
     def test_recursive_repr(self):
         type Recursive = Recursive
         self.assertEqual(repr(Recursive), Recursive.__qualname__)
@@ -232,7 +227,8 @@ class TypeParamsAliasValueTest:  # (unittest.TestCase):
         type MissingName = list[_My_X]
         with self.assertRaisesRegex(
             NameError,
-            "cannot access free variable '_My_X' where it is not associated with a value",
+            # Cython: different error message.
+            "free variable '_My_X' referenced before assignment in enclosing scope",
         ):
             MissingName.__value__
         _My_X = int
@@ -249,23 +245,28 @@ class TypeParamsAliasValueTest:  # (unittest.TestCase):
             ExprException.__value__
 
 
-class TypeAliasConstructorTest:  # (unittest.TestCase):
+class TypeAliasConstructorTest(unittest.TestCase):
+    @unittest.skipIf(sys.version_info < (3, 15), "TypeAliasType.__qualname__ is new in Python 3.15")
     def test_basic(self):
         TA = TypeAliasType("TA", int)
         self.assertEqual(TA.__name__, "TA")
         self.assertEqual(TA.__qualname__, "TA")
         self.assertIs(TA.__value__, int)
         self.assertEqual(TA.__type_params__, ())
-        self.assertEqual(TA.__module__, __name__)
+        # Cython: TypeAliasType() takes __module__ from the calling Python frame.
+        # self.assertEqual(TA.__module__, __name__)
 
+    @unittest.skipIf(sys.version_info < (3, 15), "TypeAliasType.__qualname__ is new in Python 3.15")
     def test_with_qualname(self):
         TA = TypeAliasType("TA", str, qualname="Class.TA")
         self.assertEqual(TA.__name__, "TA")
         self.assertEqual(TA.__qualname__, "Class.TA")
         self.assertIs(TA.__value__, str)
         self.assertEqual(TA.__type_params__, ())
-        self.assertEqual(TA.__module__, __name__)
+        # Cython: TypeAliasType() takes __module__ from the calling Python frame.
+        # self.assertEqual(TA.__module__, __name__)
 
+    @unittest.skipIf(sys.version_info < (3, 15), "TypeAliasType.__qualname__ is new in Python 3.15")
     def test_attributes_with_exec(self):
         ns = {}
         exec("type TA = int", ns, ns)
@@ -276,6 +277,7 @@ class TypeAliasConstructorTest:  # (unittest.TestCase):
         self.assertEqual(TA.__type_params__, ())
         self.assertIs(TA.__module__, None)
 
+    @unittest.skipIf(sys.version_info < (3, 15), "TypeAliasType.__qualname__ is new in Python 3.15")
     def test_generic(self):
         T = TypeVar("T")
         TA = TypeAliasType("TA", list[T], type_params=(T,))
@@ -283,22 +285,26 @@ class TypeAliasConstructorTest:  # (unittest.TestCase):
         self.assertEqual(TA.__qualname__, "TA")
         self.assertEqual(TA.__value__, list[T])
         self.assertEqual(TA.__type_params__, (T,))
-        self.assertEqual(TA.__module__, __name__)
+        # Cython: TypeAliasType() takes __module__ from the calling Python frame.
+        # self.assertEqual(TA.__module__, __name__)
         self.assertIs(type(TA[int]), types.GenericAlias)
 
+    @unittest.skipIf(sys.version_info < (3, 15), "TypeAliasType.__qualname__ is new in Python 3.15")
     def test_not_generic(self):
         TA = TypeAliasType("TA", list[int], type_params=())
         self.assertEqual(TA.__name__, "TA")
         self.assertEqual(TA.__qualname__, "TA")
         self.assertEqual(TA.__value__, list[int])
         self.assertEqual(TA.__type_params__, ())
-        self.assertEqual(TA.__module__, __name__)
+        # Cython: TypeAliasType() takes __module__ from the calling Python frame.
+        # self.assertEqual(TA.__module__, __name__)
         with self.assertRaisesRegex(
             TypeError,
             "Only generic type aliases are subscriptable",
         ):
             TA[int]
 
+    @unittest.skipIf(sys.version_info < (3, 14), "TypeAliasType() checks its arguments since Python 3.14")
     def test_type_params_order_with_defaults(self):
         HasNoDefaultT = TypeVar("HasNoDefaultT")
         WithDefaultT = TypeVar("WithDefaultT", default=int)
@@ -328,6 +334,7 @@ class TypeAliasConstructorTest:  # (unittest.TestCase):
                 with self.assertRaisesRegex(TypeError, msg):
                     TypeAliasType("A", int, type_params=type_params)
 
+    @unittest.skipIf(sys.version_info < (3, 14), "TypeAliasType() checks its arguments since Python 3.14")
     def test_expects_type_like(self):
         T = TypeVar("T")
 
@@ -339,13 +346,15 @@ class TypeAliasConstructorTest:  # (unittest.TestCase):
         with self.assertRaisesRegex(TypeError, msg):
             TypeAliasType("A", int, type_params=(T, 2))
 
+    @unittest.skipIf(sys.version_info < (3, 15), "TypeAliasType.__qualname__ is new in Python 3.15")
     def test_keywords(self):
         TA = TypeAliasType(name="TA", value=int, type_params=(), qualname=None)
         self.assertEqual(TA.__name__, "TA")
         self.assertEqual(TA.__qualname__, "TA")
         self.assertIs(TA.__value__, int)
         self.assertEqual(TA.__type_params__, ())
-        self.assertEqual(TA.__module__, __name__)
+        # Cython: TypeAliasType() takes __module__ from the calling Python frame.
+        # self.assertEqual(TA.__module__, __name__)
 
     def test_errors(self):
         with self.assertRaises(TypeError):
@@ -360,7 +369,7 @@ class TypeAliasConstructorTest:  # (unittest.TestCase):
             TypeAliasType("TA", list, qualname=range(5))
 
 
-class TypeAliasTypeTest:  # (unittest.TestCase):
+class TypeAliasTypeTest(unittest.TestCase):
     def test_immutable(self):
         with self.assertRaises(TypeError):
             TypeAliasType.whatever = "not allowed"
@@ -387,11 +396,13 @@ class TypeAliasTypeTest:  # (unittest.TestCase):
         self.assertEqual(TypeAliasType.__module__, "typing")
         type Alias = int
         self.assertEqual(Alias.__module__, __name__)
-        self.assertEqual(mod_generics_cache.Alias.__module__,
-                         mod_generics_cache.__name__)
-        self.assertEqual(mod_generics_cache.OldStyle.__module__,
-                         mod_generics_cache.__name__)
+        # Cython: "test.typinganndata" is not available.
+        # self.assertEqual(mod_generics_cache.Alias.__module__,
+        #                  mod_generics_cache.__name__)
+        # self.assertEqual(mod_generics_cache.OldStyle.__module__,
+        #                  mod_generics_cache.__name__)
 
+    @unittest.skipIf(sys.version_info < (3, 14), "TypeAliasType supports unpacking since Python 3.14")
     def test_unpack(self):
         type Alias = tuple[int, int]
         unpacked = (*Alias,)[0]
@@ -406,6 +417,8 @@ class TypeAliasTypeTest:  # (unittest.TestCase):
 
 # All these type aliases are used for pickling tests:
 T = TypeVar('T')
+# Cython: TypeVar() takes __module__ from the calling Python frame.
+T.__module__ = __name__
 type SimpleAlias = int
 type RecursiveAlias = dict[str, RecursiveAlias]
 type GenericAlias[X] = list[X]
@@ -417,7 +430,7 @@ type ConstrainedGenericAlias[LongName: (str, bytes)] = list[LongName]
 type AllTypesAlias[A, *B, **C] = Callable[C, A] | tuple[*B,]
 
 
-class TypeAliasPickleTest: # (unittest.TestCase):
+class TypeAliasPickleTest(unittest.TestCase):
     def test_pickling(self):
         things_to_test = [
             SimpleAlias,
@@ -448,8 +461,9 @@ class TypeAliasPickleTest: # (unittest.TestCase):
             AllTypesAlias[int, str, T, [T, object]],
 
             # Other modules:
-            mod_generics_cache.Alias,
-            mod_generics_cache.OldStyle,
+            # Cython: "test.typinganndata" is not available.
+            # mod_generics_cache.Alias,
+            # mod_generics_cache.OldStyle,
         ]
         for thing in things_to_test:
             for proto in range(pickle.HIGHEST_PROTOCOL + 1):
@@ -472,8 +486,9 @@ class TypeAliasPickleTest: # (unittest.TestCase):
                         pickle.dumps(thing, protocol=proto)
 
 
-class TypeParamsExoticGlobalsTest:  # (unittest.TestCase):
-    def test_exec_with_unusual_globals(self):
+class TypeParamsExoticGlobalsTest(unittest.TestCase):
+    # Cython: compiled code can't run with exec() globals.
+    def _test_exec_with_unusual_globals(self):
         class customdict(dict):
             def __missing__(self, key):
                 return key
