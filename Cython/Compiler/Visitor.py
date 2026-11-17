@@ -437,8 +437,13 @@ class EnvTransform(CythonTransform):
         return node
 
     def visit_ClassDefNode(self, node):
+        outer_attrs = [
+            attr for attr in ('bases', 'mkw', 'metaclass')
+            if attr in node.child_attrs
+        ]
+        self._process_children(node, attrs=outer_attrs)
         self.enter_scope(node, node.scope)
-        self._process_children(node)
+        self._process_children(node, attrs=None, exclude=outer_attrs)
         self.exit_scope()
         return node
 
