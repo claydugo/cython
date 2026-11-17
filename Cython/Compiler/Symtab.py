@@ -2183,6 +2183,15 @@ class ComprehensionScope(Scope):
     def mangle(self, prefix, name):
         return '%s%s' % (self.genexp_prefix, self.parent_scope.mangle(prefix, name))
 
+    def lookup(self, name):
+        entry = self.lookup_here(name)
+        if entry is not None:
+            return entry
+        outer_scope = self.outer_scope
+        while outer_scope.is_py_class_scope or outer_scope.is_c_class_scope:
+            outer_scope = outer_scope.outer_scope
+        return outer_scope.lookup(name)
+
     def declare_var(self, name, type, pos,
                     cname=None, visibility='private',
                     api=False, in_pxd=False, is_cdef=True, pytyping_modifiers=None):
