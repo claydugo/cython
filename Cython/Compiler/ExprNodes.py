@@ -10835,6 +10835,7 @@ class PyCFunctionNode(ExprNode, ModuleNameMixin):
 
     specialized_cpdefs = None
     is_specialization = False
+    defers_class_cell = False  # a generic method: its annotation scope fills the class cell
 
     @classmethod
     def from_defnode(cls, node, binding):
@@ -11069,7 +11070,7 @@ class PyCFunctionNode(ExprNode, ModuleNameMixin):
         self.generate_gotref(code)
         code.put_make_object_deferred(self.result())
 
-        if def_node.requires_classobj:
+        if def_node.requires_classobj and not self.defers_class_cell:
             assert code.pyclass_stack, "pyclass_stack is empty"
             class_node = code.pyclass_stack[-1]
             code.putln(
@@ -11448,6 +11449,83 @@ class GeneratorExpressionNode(DirectlyCalledLambdaNode):
             self.loop.iterator.init_scope(None, env)
         else:
             assert isinstance(self.loop, Nodes.ForFromStatNode)
+
+
+class AnnotationScopeNode(DirectlyCalledLambdaNode):
+    # The annotation scope of a PEP 695 generic class, function or type alias.
+    #
+    # def_node         DefNode          the hidden annotation scope function
+    # decorators       [ExprNode]       applied to the result, evaluated before the call
+    # call_parameters  [ExprNode]       the '__classdictcell__' in a class body, and the
+    #                                   argument defaults of a generic function
+    # function_node    LambdaNode       the generic method that must go into the class cell
+
+    # The decorators are evaluated before the argument defaults.
+    subexprs = LambdaNode.subexprs + ['decorators', 'call_parameters']
+    child_attrs = LambdaNode.child_attrs + ['decorators', 'call_parameters']
+
+    function_node = None
+
+    def analyse_types(self, env):
+        self.decorators = [decorator.analyse_types(env).coerce_to_pyobject(env) for decorator in self.decorators]
+        self.call_parameters = [
+            parameter.analyse_types(env).coerce_to_pyobject(env) for parameter in self.call_parameters]
+        self.def_node = self.def_node.analyse_expressions(env)
+        return self
+
+    def generate_result_code(self, code):
+        super().generate_result_code(code)
+        if self.function_node is not None and self.function_node.def_node.requires_classobj:
+            class_node = code.pyclass_stack[-1]
+            code.putln(code.error_goto_if_neg(
+                f"PyList_Append({class_node.class_cell.result()}, {self.result()})", self.pos))
+        if self.decorators:
+            code.globalstate.use_utility_code(
+                UtilityCode.load_cached("PyObjectCallOneArg", "ObjectHandling.c"))
+            decorated = code.funcstate.allocate_temp(py_object_type, manage_ref=True)
+            for decorator in self.decorators[::-1]:
+                code.putln(
+                    f"{decorated} = __Pyx_PyObject_CallOneArg({decorator.py_result()}, {self.result()}); "
+                    f"{code.error_goto_if_null(decorated, self.pos)}")
+                code.put_gotref(decorated, py_object_type)
+                code.put_decref_set(self.result(), py_object_type, decorated)
+            code.funcstate.release_temp(decorated)
+
+
+class TypeParametersCodeNode(AtomicExprNode):
+    # The code object of the generated source that creates PEP 695 type
+    # parameters or a type alias.  It is compiled once, at module initialisation.
+    #
+    # source         string
+    # has_defaults   boolean    the type parameters have PEP 696 defaults
+
+    type = py_object_type
+    is_temp = False
+
+    def analyse_types(self, env):
+        return self
+
+    def may_be_none(self):
+        return False
+
+    def calculate_result_code(self):
+        return self.result_code
+
+    def generate_evaluation_code(self, code):
+        self.result_code = code.get_py_const('typeparams', dedup_key=(TypeParametersCodeNode, self.source))
+        const_code = code.get_cached_constants_writer(self.result_code)
+        if const_code is None:
+            return
+        const_code.globalstate.use_utility_code(
+            UtilityCode.load_cached("CompileTypeParameters", "TypeParameters.c"))
+        source = StringEncoding.bytes_literal(self.source.encode('utf-8'), 'utf-8').as_c_string_literal()
+        const_code.mark_pos(self.pos)
+        const_code.putln(
+            f"{self.result_code} = __Pyx_CompileTypeParameters({source}, {int(self.has_defaults)}); "
+            f"{const_code.error_goto_if_null(self.result_code, self.pos)}")
+
+    def generate_result_code(self, code):
+        pass
 
 
 class YieldExprNode(ExprNode):

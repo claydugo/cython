@@ -3014,6 +3014,10 @@ class CalculateQualifiedNamesTransform(EnvTransform):
         return node
 
     def visit_FuncDefNode(self, node):
+        if node.is_annotation_scope:
+            # PEP 695 annotation scopes do not appear in qualified names
+            self._super_visit_FuncDefNode(node)
+            return node
         orig_qualified_name = self.qualified_name[:]
         if getattr(node, 'name', None) == '<lambda>':
             self.qualified_name.append('<lambda>')
@@ -4320,6 +4324,8 @@ class TransformBuiltinMethods(EnvTransform):
         # Go up the stack, find the first class node and its direct method (i.e. function).
         fdef_node = class_node = generator_node = None
         for stack_node, stack_scope in reversed(self.env_stack):
+            if stack_scope.is_annotation_scope:
+                continue
             if isinstance(stack_node, Nodes.ClassDefNode):
                 class_node = stack_node
                 class_scope = stack_scope
@@ -4378,7 +4384,9 @@ class TransformBuiltinMethods(EnvTransform):
         def_node = self.current_scope_node()
         if not isinstance(def_node, Nodes.DefNode) or not def_node.args or len(self.env_stack) < 2:
             return node
-        class_node, class_scope = self.env_stack[-2]
+        class_node, class_scope = next(
+            (stack_node, stack_scope) for stack_node, stack_scope in reversed(self.env_stack[:-1])
+            if not stack_scope.is_annotation_scope)
         if class_scope.is_py_class_scope:
             def_node.requires_classobj = True
             class_node.class_cell.is_active = True

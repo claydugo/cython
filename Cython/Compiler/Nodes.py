@@ -1983,6 +1983,7 @@ class FuncDefNode(StatNode, BlockNode):
     #  starstar_arg  PyArgDeclNode or None  ** argument
     #
     #  is_async_def  boolean          is a Coroutine function
+    #  is_annotation_scope  boolean   is the hidden function that evaluates PEP 695 type parameters
     #
     #  has_fused_arguments  boolean
     #       Whether this cdef function has fused parameters. This is needed
@@ -2004,6 +2005,7 @@ class FuncDefNode(StatNode, BlockNode):
     is_asyncgen = False
     is_generator_body = False
     is_async_def = False
+    is_annotation_scope = False
     modifiers = []
     has_fused_arguments = False
     star_arg = None
@@ -3384,7 +3386,7 @@ class DefNode(FuncDefNode):
                     self.pos, decorator=NameNode(self.pos, name=EncodedString('classmethod'))))
 
         self.analyse_argument_types(env)
-        if self.name == '<lambda>' or self.is_generic_function:
+        if self.name == '<lambda>' or self.is_generic_function or self.is_annotation_scope:
             self.declare_lambda_function(env)
         else:
             self.declare_pyfunction(env)
@@ -3399,6 +3401,9 @@ class DefNode(FuncDefNode):
                     self.return_type = return_type
 
         self.create_local_scope(env)
+        if self.is_annotation_scope:
+            self.local_scope.is_annotation_scope = True
+            self.local_scope.qualified_name = env.qualified_name
 
         self.py_wrapper = DefNodeWrapper(
             self.pos,
@@ -3647,7 +3652,9 @@ class DefNode(FuncDefNode):
     def declare_lambda_function(self, env):
         entry = env.declare_lambda_function(self.lambda_name, self.pos)
         entry.doc = None
-        if self.is_generic_function:
+        if self.is_annotation_scope:
+            entry.qualified_name = env.qualify_name(self.name)
+        elif self.is_generic_function:
             entry.name = self.name
             entry.qualified_name = env.qualify_name(self.name)
             if Options.docstrings:

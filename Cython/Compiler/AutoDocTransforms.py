@@ -206,8 +206,10 @@ class EmbedSignature(CythonTransform):
 
     def visit_LambdaNode(self, node):
         # lambda expressions so not have signature or inner functions,
-        # but PEP 695 generic functions are lambda nodes
-        if node.def_node.is_generic_function:
+        # but PEP 695 annotation scopes and generic functions are lambda nodes
+        if node.def_node.is_annotation_scope:
+            self.visitchildren(node.def_node)
+        elif node.def_node.is_generic_function:
             self.visit(node.def_node)
         return node
 
