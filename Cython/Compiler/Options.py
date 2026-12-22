@@ -217,6 +217,7 @@ _directive_defaults = {
     'linetrace': False,
     'emit_code_comments': True,  # copy original source code into C code comments
     'annotation_typing': True,  # read type declarations from Python function annotations
+    'deferred_annotations': False,  # prototype: evaluate annotations lazily (PEP 649)
     'infer_types': None,
     'infer_types.verbose': False,
     'autotestdict': True,

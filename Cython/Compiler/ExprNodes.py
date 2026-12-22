@@ -2138,6 +2138,7 @@ class NameNode(AtomicExprNode):
     entry = None
     type_entry = None
     cf_maybe_null = True
+    is_lazy_lookup = False  # a name that may be undeclared until a lazy expression is evaluated
     cf_is_null = False
     allow_null = False
     nogil = False
@@ -2414,6 +2415,8 @@ class NameNode(AtomicExprNode):
         entry = self.entry
         if entry is None:
             entry = env.lookup(self.name)
+            if not entry and self.is_lazy_lookup:
+                entry = env.global_scope().undeclared_global(self.name, self.pos)
             if not entry:
                 entry = env.declare_builtin(self.name, self.pos)
                 if entry and entry.is_builtin and entry.is_const:
@@ -10646,7 +10649,9 @@ class Py3ClassNode(ExprNode):
             for entry in env.entries.values() if entry.annotation
         ]
         # Annotations dict shouldn't exist for classes which don't declare any.
-        if dict_items:
+        if dict_items and not (
+                env.directives['deferred_annotations']
+                and Future.annotations not in env.global_scope().context.future_directives):
             annotations_dict = DictNode(position, key_value_pairs=dict_items)
             lhs = NameNode(position, name=StringEncoding.EncodedString("__annotations__"))
             lhs.entry = env.lookup_here(lhs.name) or env.declare_var(lhs.name, dict_type, position)

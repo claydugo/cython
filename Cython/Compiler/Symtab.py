@@ -1382,6 +1382,18 @@ class BuiltinScope(Scope):
 const_counter = 1  # As a temporary solution for compiling code in pxds
 
 class ModuleScope(Scope):
+    def undeclared_global(self, name, pos):
+        """
+        A name that nothing declares, for lazy expressions.  It is not added to the scope,
+        so that other uses of the name still give an error.
+        """
+        if name in PyrexTypes.KNOWN_PYTHON_BUILTINS:
+            return None
+        entry = Entry(name, name, py_object_type, pos)
+        entry.scope = self
+        entry.is_variable = entry.is_pyglobal = True
+        return entry
+
     # module_name          string             Python name of the module
     # module_cname         string             C name of Python module object
     # #module_dict_cname   string             C name of module dict object

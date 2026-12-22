@@ -17,6 +17,7 @@ from . import Nodes
 from . import Options
 from . import Builtin
 from . import Errors
+from . import Future
 
 from .Visitor import VisitorTransform, TreeVisitor
 from .Visitor import CythonTransform, EnvTransform, ScopeTrackingTransform
@@ -3381,6 +3382,102 @@ class _ClassDictNames(VisitorTransform):
     visit_Node = VisitorTransform.recurse_to_children
 
 
+class _ClassAnnotations(TreeVisitor):
+    """
+    Collects the annotated names in a class body, but not in nested scopes.
+    """
+    def __init__(self):
+        super().__init__()
+        self.annotations = {}
+
+    def visit_NameNode(self, node):
+        if node.annotation is not None:
+            self.annotations[node.name] = node.annotation
+
+    def visit_Node(self, node):
+        self.visitchildren(node)
+
+    def visit_FuncDefNode(self, node):
+        pass
+
+    visit_ClassDefNode = visit_LambdaNode = visit_FuncDefNode
+
+
+class _LazyNames(TreeVisitor):
+    """
+    Collects the names in a lazily evaluated expression.  Names that nothing
+    declares are looked up when the expression is evaluated.
+    """
+    def __init__(self):
+        super().__init__()
+        self.names = {}
+        self.is_evaluable = True
+
+    def visit_NameNode(self, node):
+        node.is_lazy_lookup = True
+        self.names[node.name] = node
+        if node.is_cython_module or node.cython_attribute or node.name == 'cython':
+            self.is_evaluable = False
+
+    def visit_Node(self, node):
+        self.visitchildren(node)
+
+    def visit_LambdaNode(self, node):
+        self.is_evaluable = False
+
+    visit_ComprehensionNode = visit_GeneratorExpressionNode = visit_YieldExprNode = visit_LambdaNode
+
+
+# The part of the generated source that supports the formats of annotationlib (PEP 649 and 749).
+_LAZY_EVALUATION_SOURCE = """\
+global _pyx_lazy, _pyx_evaluate, _pyx_evaluate_in_class, _pyx_attach, _pyx_unpack, _pyx_annotate
+def _pyx_lazy(evaluate, source, names):
+    def lazy(format=1, /):
+        if format == 1:
+            return evaluate()
+        if format == 4:
+            return source
+        if format != 3:
+            raise NotImplementedError(format)
+        try:
+            return evaluate()
+        except Exception:
+            from annotationlib import ForwardRef
+        known = {}
+        for name, lookup in names.items():
+            try:
+                known[name] = lookup()
+            except NameError:
+                pass
+        return ForwardRef(source).evaluate(format=3, globals={}, locals=known)
+    return lazy
+def _pyx_evaluate(format=1, /, lazy=None):
+    return lazy(format)
+def _pyx_evaluate_in_class(cell=None):
+    def evaluate(format=1, /, lazy=None):
+        cell
+        return lazy(format)
+    return evaluate
+def _pyx_attach(owner, attribute, source, names):
+    function = getattr(owner, attribute, None)
+    if function is not None:
+        original = type(function)(function.__code__, function.__globals__, closure=function.__closure__)
+        function.__code__ = (_pyx_evaluate_in_class() if function.__closure__ else _pyx_evaluate).__code__
+        function.__defaults__ = (1, _pyx_lazy(lambda: original(1), source, names))
+def _pyx_unpack(evaluate):
+    def unpack():
+        value, = evaluate()
+        return value
+    return unpack
+def _pyx_annotate(annotations):
+    def __annotate__(format, /):
+        if format not in (1, 3, 4):
+            raise NotImplementedError(format)
+        return {name: lazy(format) for name, lazy in annotations.items()}
+    return __annotate__
+"""
+
+
 class ExpandTypeParameters(ScopeTrackingTransform):
     """
     Implements PEP 695 generic functions, generic classes and type aliases.
@@ -3415,13 +3512,23 @@ class ExpandTypeParameters(ScopeTrackingTransform):
     def visit_DefNode(self, node):
         scope_type, scope_node = self.scope_type, self.scope_node
         self.visit_FuncDefNode(node)
-        if node.type_params is None:
+        annotations = []
+        if self._defers_annotations() and scope_type != 'cclass':
+            annotations = [
+                (arg.declarator.name or arg.base_type.name, arg.annotation) for arg in node.args if arg.annotation is not None
+            ] + [
+                (arg.name, arg.annotation) for arg in (node.star_arg, node.starstar_arg)
+                if arg is not None and arg.annotation is not None
+            ]
+            if node.return_type_annotation is not None:
+                annotations.append(('return', node.return_type_annotation))
+        if node.type_params is None and not annotations:
             return node
-        if scope_type == 'cclass':
+        if node.type_params is not None and scope_type == 'cclass':
             error(node.type_params.pos, "Type parameters are not allowed on methods of extension types")
             node.type_params = None
             return node
-        type_params = node.type_params.params
+        type_params = node.type_params.params if node.type_params is not None else []
         node.type_params = None
         pos = node.pos
         names = [param.name for param in type_params]
@@ -3449,15 +3556,21 @@ class ExpandTypeParameters(ScopeTrackingTransform):
         node.is_generic_function = True
         function = ExprNodes.LambdaNode(pos, def_node=node, defers_class_cell=scope_type == 'pyclass')
         function_name = ExprNodes.NameNode(pos, name=EncodedString('__pyx_function'))
-        stats = self._create_type_params(pos, type_params, rewrite) + [
-            Nodes.SingleAssignmentNode(pos, lhs=function_name, rhs=function),
-            Nodes.SingleAssignmentNode(
+        stats = [Nodes.SingleAssignmentNode(pos, lhs=function_name, rhs=function)]
+        if type_params:
+            stats = self._create_type_params(pos, type_params, rewrite) + stats + [
+                Nodes.SingleAssignmentNode(
+                    pos,
+                    lhs=ExprNodes.AttributeNode(
+                        pos, obj=function_name.clone_node(), attribute=EncodedString('__type_params__')),
+                    rhs=ExprNodes.NameNode(pos, name=EncodedString('__pyx_type_params')))]
+        if annotations:
+            stats.append(Nodes.SingleAssignmentNode(
                 pos,
                 lhs=ExprNodes.AttributeNode(
-                    pos, obj=function_name.clone_node(), attribute=EncodedString('__type_params__')),
-                rhs=ExprNodes.NameNode(pos, name=EncodedString('__pyx_type_params'))),
-            Nodes.ReturnStatNode(pos, value=function_name.clone_node()),
-        ]
+                    pos, obj=function_name.clone_node(), attribute=EncodedString('__annotate__')),
+                rhs=self._annotate_function(pos, annotations, rewrite)))
+        stats.append(Nodes.ReturnStatNode(pos, value=function_name.clone_node()))
         scope = self._annotation_scope(
             pos, f"<generic parameters of {node.name}>", stats, scope_type, scope_node, decorators, defaults)
         if scope_type == 'pyclass':
@@ -3487,6 +3600,17 @@ class ExpandTypeParameters(ScopeTrackingTransform):
         self.qualified_name.append(node.name)
         super().visit_PyClassDefNode(node)
         self.qualified_name.pop()
+        if self._defers_annotations():
+            annotations = _ClassAnnotations()
+            annotations.visitchildren(node.body)
+            if annotations.annotations:
+                annotate = self._annotate_function(
+                    node.pos, annotations.annotations.items(), self._class_dict_names('pyclass', []))
+                node.body = Nodes.StatListNode(node.pos, stats=[node.body, Nodes.SingleAssignmentNode(
+                    node.pos,
+                    lhs=ExprNodes.NameNode(node.pos, name=EncodedString('__annotate_func__')),
+                    rhs=self._annotation_scope(
+                        node.pos, '__annotate__', [Nodes.ReturnStatNode(node.pos, value=annotate)], 'pyclass', node))])
         if node in self.classes_with_annotation_scopes:
             node.body = Nodes.StatListNode(node.pos, stats=[
                 Nodes.SingleAssignmentNode(
@@ -3550,6 +3674,12 @@ class ExpandTypeParameters(ScopeTrackingTransform):
         rewrite = self._class_dict_names(scope_type, names)
 
         evaluators = []
+        formats = [
+            f"_pyx_attach({node.name}.__type_params__[{index}], {arguments})"
+            for index, arguments in self._type_params_formats(type_params, evaluators, rewrite)]
+        arguments = self._format_arguments(node.value, evaluators, rewrite)
+        if arguments is not None:
+            formats.append(f"_pyx_attach({node.name}, 'evaluate_value', {arguments})")
         source = self._type_params_source(type_params, evaluators, rewrite)
         evaluators.append(rewrite(node.value))
         # Python 3.15+ takes the '__qualname__' of the alias from where it is defined,
@@ -3558,7 +3688,7 @@ class ExpandTypeParameters(ScopeTrackingTransform):
             "global _pyx_result",
             f"type {node.name}{source} = _pyx_evaluators[{len(evaluators) - 1}]()",
             f"_pyx_result = {node.name}",
-        ]
+        ] + formats
         enclosing = self.qualified_name[:]
         while enclosing:
             if enclosing[-1] == '<locals>':
@@ -3567,7 +3697,8 @@ class ExpandTypeParameters(ScopeTrackingTransform):
                 lines = [f"def {function_name}():"] + [f" {line}" for line in lines] + [f"{function_name}()"]
             else:
                 lines = [f"class {enclosing.pop()}:"] + [f" {line}" for line in lines]
-        alias = self._create_from_source(pos, ''.join(line + '\n' for line in lines), evaluators, type_params)
+        alias = self._create_from_source(
+            pos, _LAZY_EVALUATION_SOURCE + ''.join(line + '\n' for line in lines), evaluators, type_params)
         if type_params:
             alias_name = ExprNodes.NameNode(pos, name=EncodedString('__pyx_alias'))
             stats = [
@@ -3622,20 +3753,23 @@ class ExpandTypeParameters(ScopeTrackingTransform):
     def _create_type_params(self, pos, type_params, rewrite, generic_base=False):
         # A generic class also gets its 'Generic[...]' base from the generated source.
         evaluators = []
+        formats = self._type_params_formats(type_params, evaluators, rewrite)
         source = self._type_params_source(type_params, evaluators, rewrite)
         type_params_name = ExprNodes.NameNode(pos, name=EncodedString('__pyx_type_params'))
         if generic_base:
-            source = (
+            source = _LAZY_EVALUATION_SOURCE + (
                 f"global _pyx_result\n"
                 f"class _pyx_class{source}: pass\n"
-                f"_pyx_result = _pyx_class.__type_params__, _pyx_class.__orig_bases__[0]\n")
+                f"_pyx_result = _pyx_class.__type_params__, _pyx_class.__orig_bases__[0]\n"
+            ) + ''.join(f"_pyx_attach(_pyx_class.__type_params__[{index}], {arguments})\n" for index, arguments in formats)
             lhs = ExprNodes.TupleNode(pos, args=[
                 type_params_name, ExprNodes.NameNode(pos, name=EncodedString('__pyx_generic_base'))])
         else:
-            source = (
+            source = _LAZY_EVALUATION_SOURCE + (
                 f"global _pyx_result\n"
                 f"def _pyx_function{source}(): pass\n"
-                f"_pyx_result = _pyx_function.__type_params__\n")
+                f"_pyx_result = _pyx_function.__type_params__\n"
+            ) + ''.join(f"_pyx_attach(_pyx_function.__type_params__[{index}], {arguments})\n" for index, arguments in formats)
             lhs = type_params_name
         return [
             Nodes.SingleAssignmentNode(
@@ -3645,6 +3779,75 @@ class ExpandTypeParameters(ScopeTrackingTransform):
                 lhs=self._type_params_tuple(pos, [param.name for param in type_params]),
                 rhs=type_params_name.clone_node()),
         ]
+
+    def _defers_annotations(self):
+        return self.current_directives['deferred_annotations'] and Future.annotations not in self.context.future_directives
+
+    @staticmethod
+    def _expression_source(expr):
+        from .AutoDocTransforms import AnnotationWriter
+        writer = AnnotationWriter()
+        source = writer.write(expr)
+        return None if writer.incomplete else source
+
+    def _format_arguments(self, expr, evaluators, rewrite):
+        """
+        The source and the names of a lazy expression, for the formats of annotationlib.
+        """
+        source = expr.value if expr.is_string_literal else self._expression_source(expr)
+        if source is None:
+            return None
+        visitor = _LazyNames()
+        visitor.visit(expr)
+        names = []
+        for name, node in visitor.names.items():
+            lookup = node.clone_node()
+            lookup.is_lazy_lookup = True
+            evaluators.append(rewrite(lookup))
+            names.append(f"{str(name)!r}: _pyx_evaluators[{len(evaluators) - 1}]")
+        return f"{str(source)!r}, {{{', '.join(names)}}}"
+
+    def _type_params_formats(self, type_params, evaluators, rewrite):
+        formats = []
+        for index, param in enumerate(type_params):
+            expressions = []
+            if param.annotation is not None:
+                bound = param.annotation.expr
+                expressions.append((
+                    'evaluate_constraints' if isinstance(bound, ExprNodes.TupleNode) else 'evaluate_bound', bound))
+            if param.default_value is not None:
+                expressions.append(('evaluate_default', param.default_value))
+            for attribute, expr in expressions:
+                arguments = self._format_arguments(expr, evaluators, rewrite)
+                if arguments is not None:
+                    formats.append((index, f"{attribute!r}, {arguments}"))
+        return formats
+
+    def _annotate_function(self, pos, annotations, rewrite):
+        """
+        The '__annotate__' function (PEP 649) for (name, AnnotationNode) pairs.
+        """
+        evaluators = []
+        items = []
+        for name, annotation in annotations:
+            expr = copy.deepcopy(annotation.expr)
+            visitor = _LazyNames()
+            visitor.visit(expr)
+            arguments = self._format_arguments(expr, evaluators, rewrite) if visitor.is_evaluable else None
+            if arguments is None:
+                text = str(annotation.string.value)
+                items.append(f"{str(name)!r}: lambda format: {text!r}")
+            else:
+                is_starred = isinstance(expr, ExprNodes.StarredUnpackingNode)
+                evaluators.append(rewrite(expr.target if is_starred else expr))
+                evaluate = f"_pyx_evaluators[{len(evaluators) - 1}]"
+                if is_starred:
+                    evaluate = f"_pyx_unpack({evaluate})"
+                items.append(f"{str(name)!r}: _pyx_lazy({evaluate}, {arguments})")
+        source = _LAZY_EVALUATION_SOURCE + (
+            f"global _pyx_result\n"
+            f"_pyx_result = _pyx_annotate({{{', '.join(items)}}})\n")
+        return self._create_from_source(pos, source, evaluators, [])
 
     @staticmethod
     def _type_params_source(type_params, evaluators, rewrite):
