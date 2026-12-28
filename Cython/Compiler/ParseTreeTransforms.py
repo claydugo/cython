@@ -3,7 +3,7 @@ cython.declare(PyrexTypes=object, Naming=object, ExprNodes=object, Nodes=object,
                Options=object, UtilNodes=object, LetNode=object,
                LetRefNode=object, TreeFragment=object, EncodedString=object,
                error=object, warning=object, copy=object, hashlib=object,
-               itemgetter=object)
+               itemgetter=object, OrderedSet=object)
 
 import copy
 import hashlib
@@ -24,6 +24,7 @@ from .UtilNodes import LetNode, LetRefNode
 from .TreeFragment import TreeFragment
 from .StringEncoding import EncodedString
 from .Errors import error, warning, CompileError, InternalError
+from ..Utils import OrderedSet
 
 
 class SkipDeclarations:
@@ -3079,7 +3080,8 @@ class AnalyseExpressionsTransform(CythonTransform):
     def visit_ModuleNode(self, node):
         node.scope.infer_types()
         node.body = node.body.analyse_expressions(node.scope)
-        self.positions = [{node.pos}]
+        # Ordering matters: _build_positions() sorts by line and column, but not by source.
+        self.positions = [OrderedSet([node.pos])]
         self.visitchildren(node)
         self._build_positions(node)
         return node
@@ -3093,7 +3095,7 @@ class AnalyseExpressionsTransform(CythonTransform):
             # Share positions between function and Python wrapper.
             local_positions = self.positions[-1]
         else:
-            local_positions = {node.pos}
+            local_positions = OrderedSet([node.pos])
         self.positions.append(local_positions)
 
         self.visitchildren(node)
@@ -3144,7 +3146,7 @@ class AnalyseExpressionsTransform(CythonTransform):
         # Thus, it's not completely correct to just ignore the source files when sorting the line numbers,
         # but it also doesn't hurt much for the moment. Eventually, we might need different CodeObjects
         # even within a single function if it uses code from different sources / line number ranges.
-        positions: list = sorted(
+        positions: list[tuple] = sorted(
             self.positions.pop(),
             key=itemgetter(1, 2),  # (line, column)
             # Build ranges backwards to know the end column before we see the start column in the same line.

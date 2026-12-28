@@ -539,8 +539,16 @@ class OrderedSet:
     def __repr__(self):
         return f"{{{', '.join(map(repr, self._keys))}}}"
 
+    def __reduce__(self):
+        # Needed for deep-copying the control flow state of syntax tree nodes,
+        # since Cython compiles itself with auto_pickle=False.
+        return OrderedSet, (list(self._keys),)
+
     def add(self, key):
         self._keys[key] = None
+
+    def discard(self, key):
+        self._keys.pop(key, None)
 
     def update(self, keys):
         set_keys = self._keys
@@ -558,6 +566,7 @@ class OrderedSet:
         # We expect len(keys) < len(set_keys).
         for key in keys:
             set_keys.pop(key, None)
+        return self
 
     def __sub__(self, keys):
         if isinstance(keys, (set, frozenset)):
@@ -568,6 +577,12 @@ class OrderedSet:
             keys = frozenset(keys)
         return OrderedSet(key for key in self._keys if key not in keys)
 
+    def __contains__(self, key):
+        return key in self._keys
+
+    def __len__(self):
+        return len(self._keys)
+
     def __bool__(self):
         return bool(self._keys)
 
@@ -576,13 +591,9 @@ class OrderedSet:
 
 
 def set_dedup(it):
-    """Deduplicate the items in an iterable using a set.
+    """Deduplicate the items in an iterable using an ordered dict.
     """
-    seen = set()
-    for item in it:
-        if item not in seen:
-            seen.add(item)
-            yield item
+    return dict.fromkeys(it)
 
 
 # Class decorator that adds a metaclass and recreates the class with it.
