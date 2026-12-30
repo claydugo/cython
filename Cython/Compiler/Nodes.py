@@ -11411,7 +11411,7 @@ class TypeParameterListNode(Node):
     child_attrs = ['params']
 
 
-class TypeAliasNode(Node):
+class TypeAliasNode(StatNode):
     """
     A PEP-695 type alias
 

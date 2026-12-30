@@ -192,3 +192,12 @@ _WARNINGS = """
 # Spurious
 112:0: 'cpf' redeclared
 """
+
+
+@cython.cclass
+class ExtensionTypeAlias:
+    """
+    >>> ExtensionTypeAlias.__name__
+    'ExtensionTypeAlias'
+    """
+    type Item = int
