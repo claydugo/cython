@@ -24,10 +24,26 @@ def allowed[T](x=(a := 1), *args: (lambda: (b := int))) -> (lambda: (yield)):
     pass
 
 
+class GenericMetaclass[T](metaclass=(a := type)):
+    pass
+
+
+class GenericKeyword[T](keyword=(a := 1)):
+    pass
+
+
+def yielded_class_keyword():
+    class GenericYield[T](keyword=(yield)):
+        pass
+
+
 _ERRORS = """
 3:22: named expression cannot be used within the definition of a generic
 7:31: named expression cannot be used within the definition of a generic
 11:38: named expression cannot be used within the definition of a generic
 15:24: named expression cannot be used within the definition of a generic
 19:21: yield expression cannot be used within the definition of a generic
+27:39: named expression cannot be used within the definition of a generic
+31:35: named expression cannot be used within the definition of a generic
+36:35: yield expression cannot be used within the definition of a generic
 """

@@ -466,12 +466,17 @@ class PostParse(ScopeTrackingTransform):
         return self.visit_FuncDefNode(node)
 
     def visit_PyClassDefNode(self, node):
-        if node.type_params and node.bases:
+        if node.type_params:
             in_type_param, self.in_type_param = self.in_type_param, "the definition of a generic"
-            # Visit this individually just to find out if anything disallowed is used
-            # (accepting that it gets visited twice).
-            self.visit(node.bases)
+            header_attrs = ('bases', 'mkw', 'metaclass')
+            self.visitchildren(node, attrs=header_attrs)
             self.in_type_param = in_type_param
+            outer_scope_type, outer_scope_node = self.scope_type, self.scope_node
+            self.scope_type = 'pyclass'
+            self.scope_node = node
+            self.visitchildren(node, attrs=None, exclude=header_attrs)
+            self.scope_type, self.scope_node = outer_scope_type, outer_scope_node
+            return node
         return super().visit_PyClassDefNode(node)
 
     def visit_TypeAliasNode(self, node):
@@ -508,7 +513,7 @@ class PostParse(ScopeTrackingTransform):
     def visit_AnnotationNode(self, node):
         if self.in_type_param:
             # So we can catch any of the banned syntax in type params here
-            self.visit(node.expr)
+            node.expr = self.visit(node.expr)
         return node
 
 
